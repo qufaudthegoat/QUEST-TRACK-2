@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>불꽃놀이</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #05060f; }
+  canvas { display: block; cursor: crosshair; touch-action: none; }
+
+  .guide {
+    position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+    padding: 10px 18px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08); border: 1px solid rgba(255, 255, 255, 0.15);
+    color: #e8e8f0; font: 15px/1.4 system-ui, "Malgun Gothic", sans-serif;
+    text-align: center; pointer-events: none; white-space: nowrap;
+    transition: opacity 1s;
+  }
+  .guide b { color: #ffd76a; }
+  .guide.dim { opacity: 0.35; }
+
+  .power {
+    position: fixed; bottom: 20px; left: 20px;
+    color: #c8c8d8; font: 13px system-ui, "Malgun Gothic", sans-serif;
+    pointer-events: none;
+  }
+  .bar { width: 160px; height: 6px; margin-top: 6px; border-radius: 3px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .fill { height: 100%; width: 0%; border-radius: 3px; background: linear-gradient(90deg, #ffd76a, #ff5e7e); transition: width 0.3s; }
+
+  @media (max-width: 520px) {
+    .guide { font-size: 13px; white-space: normal; width: calc(100% - 32px); border-radius: 14px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="sky"></canvas>
+
+<div class="guide" id="guide">
+  화면을 <b>클릭</b>하면 불꽃이 터져요 · <b>많이 누를수록</b> 불꽃이 커져요 · <b>스페이스</b>로 크기 처음부터
+</div>
+
+<div class="power">
+  불꽃 크기: <span id="level">1</span>단계 (클릭 <span id="count">0</span>번)
+  <div class="bar"><div class="fill" id="fill"></div></div>
+</div>
+
+<script>
+  const canvas = document.getElementById('sky');
+  const ctx = canvas.getContext('2d');
+  const guide = document.getElementById('guide');
+  const levelEl = document.getElementById('level');
+  const countEl = document.getElementById('count');
+  const fillEl = document.getElementById('fill');
+
+  let W, H;
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    canvas.style.width = W + 'px';
+    canvas.style.height = H + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#05060f';
+    ctx.fillRect(0, 0, W, H);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // 클릭 횟수 → 불꽃 크기
+  const MAX_LEVEL = 10;
+  let clicks = 0;
+  function level() {
+    return Math.min(MAX_LEVEL, 1 + Math.floor(clicks / 3));
+  }
+  function updatePower() {
+    levelEl.textContent = level();
+    countEl.textContent = clicks;
+    fillEl.style.width = (level() / MAX_LEVEL * 100) + '%';
+  }
+
+  // 색이 매번 다르게: 직전 색과 충분히 떨어진 색상을 고름
+  let lastHue = Math.random() * 360;
+  function nextHue() {
+    lastHue = (lastHue + 60 + Math.random() * 240) % 360;
+    return lastHue;
+  }
+
+  const particles = [];
+
+  class Particle {
+    constructor(x, y, angle, speed, hue, size, life) {
+      this.x = x;
+      this.y = y;
+      this.vx = Math.cos(angle) * speed;
+      this.vy = Math.sin(angle) * speed;
+      this.hue = hue;
+      this.size = size;
+      this.life = life;
+      this.maxLife = life;
+      this.trail = [];           // 꼬리처럼 남는 빛
+      this.trailLength = 8 + Math.floor(size * 3);
+    }
+    update() {
+      this.trail.push({ x: this.x, y: this.y });
+      if (this.trail.length > this.trailLength) this.trail.shift();
+
+      this.vx *= 0.975;          // 천천히 느려지며 흩어짐
+      this.vy *= 0.975;
+      this.vy += 0.025;          // 아주 약한 중력
+      this.x += this.vx;
+      this.y += this.vy;
+      this.life--;
+    }
+    draw() {
+      const t = this.life / this.maxLife;
+      const light = 55 + 25 * t;
+
+      // 꼬리: 오래된 점일수록 흐리고 가늘게
+      for (let i = 1; i < this.trail.length; i++) {
+        const a = this.trail[i - 1];
+        const b = this.trail[i];
+        const k = i / this.trail.length;
+        ctx.strokeStyle = `hsla(${this.hue}, 100%, ${light}%, ${k * t * 0.8})`;
+        ctx.lineWidth = this.size * k;
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+
+      // 머리: 반짝이는 점
+      const flicker = 0.7 + Math.random() * 0.3;
+      ctx.fillStyle = `hsla(${this.hue}, 100%, ${light + 10}%, ${t * flicker})`;
+      ctx.beginPath();
+      ctx.arc(this.x, this.y, this.size * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function burst(x, y) {
+    const lv = level();
+    const hue = nextHue();
+    const count = 50 + lv * 18;            // 단계가 오를수록 알갱이 수 증가
+    const power = 2.2 + lv * 0.55;         // 단계가 오를수록 퍼지는 범위 증가
+    const size = 1.6 + lv * 0.18;
+
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.2;
+      const speed = power * (0.35 + Math.random() * 0.65);
+      const h = hue + (Math.random() * 30 - 15);     // 같은 계열 안에서 살짝씩 다른 색
+      const life = 90 + Math.random() * 60 + lv * 6;
+      particles.push(new Particle(x, y, angle, speed, h, size, life));
+    }
+
+    // 4단계부터는 다른 색의 안쪽 고리가 하나 더 생김
+    if (lv >= 4) {
+      const hue2 = (hue + 150) % 360;
+      const inner = Math.floor(count * 0.4);
+      for (let i = 0; i < inner; i++) {
+        const angle = (Math.PI * 2 * i) / inner;
+        particles.push(new Particle(x, y, angle, power * 0.45, hue2, size * 0.9, 110 + lv * 5));
+      }
+    }
+
+    // 터지는 순간의 섬광
+    const glow = ctx.createRadialGradient(x, y, 0, x, y, 40 + lv * 12);
+    glow.addColorStop(0, `hsla(${hue}, 100%, 85%, 0.6)`);
+    glow.addColorStop(1, `hsla(${hue}, 100%, 50%, 0)`);
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y, 40 + lv * 12, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    clicks++;
+    updatePower();
+    burst(e.clientX, e.clientY);
+    guide.classList.add('dim');
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+      clicks = 0;
+      updatePower();
+      guide.classList.remove('dim');
+    }
+  });
+
+  function loop() {
+    // 반투명하게 덮어서 지나간 자리에 잔상이 남도록 함
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgba(5, 6, 15, 0.18)';
+    ctx.fillRect(0, 0, W, H);
+
+    // 빛이 겹치면 더 밝아지게
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.update();
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+      } else {
+        p.draw();
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+
+  updatePower();
+  loop();
+</script>
+</body>
+</html>
