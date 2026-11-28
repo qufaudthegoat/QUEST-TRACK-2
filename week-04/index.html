@@ -9,11 +9,28 @@
   body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
   canvas { image-rendering: pixelated; border: 2px solid #333; max-width: 96vw; }
   p { margin: 0; font-size: 14px; color: #aaa; }
+  #stage { position: relative; }
+  #nameBox { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
+  #nameBox.hidden { display: none; }
+  #nameBox h1 { margin: 0; font-size: 44px; color: #ffd83c; text-shadow: 0 0 4px #000, 2px 2px 0 #000; }
+  #nameBox label { font-size: 20px; color: #fff; text-shadow: 1px 1px 0 #000; }
+  #nameBox small { font-size: 14px; color: #ccc; }
+  #nameInput { font-size: 26px; padding: 8px 14px; width: 260px; text-align: center; border-radius: 8px; border: 3px solid #ffd83c; background: #1b1530; color: #fff; outline: none; }
+  #nameOk { font-size: 20px; padding: 8px 26px; border-radius: 8px; border: 0; background: #7dff7d; color: #111; font-weight: bold; cursor: pointer; }
 </style>
 </head>
 <body>
-<canvas id="game" width="960" height="540"></canvas>
-<p>↑ 가속 · ↓ 브레이크/후진 · ← → 핸들 · Shift + ← → 드리프트 · Space 출발/다시 하기/부스트 쓰기 · M 음악 켜기/끄기</p>
+<div id="stage">
+  <canvas id="game" width="960" height="540"></canvas>
+  <div id="nameBox">
+    <h1>우주 카트 레이스 3D</h1>
+    <label for="nameInput">닉네임을 입력하세요</label>
+    <input id="nameInput" maxlength="10" autocomplete="off">
+    <small>랭킹에 이 이름이 올라가요 · 실명 대신 별명을 써 주세요 · 10글자까지</small>
+    <button id="nameOk">확인 (Enter)</button>
+  </div>
+</div>
+<p>↑ 가속 · ↓ 브레이크/후진 · ← → 핸들 · Shift + ← → 드리프트 · Space 출발/다시 하기/부스트 쓰기 · R 처음부터 다시 · N 이름 바꾸기 · M 음악 켜기/끄기</p>
 
 <script>
 // ===== 1. 에셋 불러오기 =====
@@ -121,7 +138,6 @@ const ctx = canvas.getContext('2d');
 const SCALE = 3;                    // 픽셀 한 칸을 3배로 키워서 그림
 const W = canvas.width / SCALE;     // 320
 const H = canvas.height / SCALE;    // 180
-const TIME_LIMIT = 68;              // 1:08 이내 완주
 const LAPS = 2;                     // 몇 바퀴 돌아야 완주인지
 const CREDIT = '"Le Grand Chase" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/';
 
@@ -192,9 +208,53 @@ const GAUGE_TIME = 2;          // 드리프트 2초면 게이지가 가득
 const MAX_BOOSTS = 2;
 const BOOST_TIME = 2;          // 부스트가 지속되는 시간(초)
 let gauge = 0, boosts = 0, boostLeft = 0, gotBoostFlash = 0;
-let state = 'title';            // title → countdown → race → clear / timeover
+let state = 'name';             // name(이름 입력) → title → countdown → race → clear
 let lap = 1, lapFlash = 0;
-let stateTime = 0, raceTime = 0, nextCheck = 0, best = Number(localStorage.getItem('kartBest4')) || 0;
+let stateTime = 0, raceTime = 0, nextCheck = 0;
+
+// ── 랭킹: 이 컴퓨터(브라우저)에 저장되는 기록표 ──
+const RANK_KEY = 'kartRanking1';   // 저장 이름
+const RANK_SIZE = 10;              // 랭킹에 몇 명까지 올라가는지
+let playerName = localStorage.getItem('kartPlayerName') || '';
+let lastResult = null;             // 방금 완주한 결과 (등수 등)
+
+function loadRanking() {
+  try { return JSON.parse(localStorage.getItem(RANK_KEY)) || []; } catch (e) { return []; }
+}
+// 기록 올리기: 같은 이름은 가장 좋은 기록 하나만 남김
+function submitScore(name, time) {
+  const list = loadRanking();
+  const old = list.find(r => r.name === name);
+  const prevBest = old ? old.time : null;
+  if (old) { if (time < old.time) old.time = time; }
+  else list.push({ name, time });
+  list.sort((a, b) => a.time - b.time);
+  const top = list.slice(0, RANK_SIZE);
+  localStorage.setItem(RANK_KEY, JSON.stringify(top));
+  return { time, rank: top.findIndex(r => r.name === name) + 1, newBest: prevBest === null || time < prevBest, prevBest };
+}
+
+// 이름 입력 창
+const nameBox = document.getElementById('nameBox');
+const nameInput = document.getElementById('nameInput');
+function askName() {
+  setState('name');
+  nameBox.classList.remove('hidden');
+  nameInput.value = playerName;
+  setTimeout(() => { nameInput.focus(); nameInput.select(); }, 0);
+}
+function confirmName() {
+  const v = nameInput.value.trim().slice(0, 10);
+  if (!v) { nameInput.focus(); return; }
+  playerName = v;
+  localStorage.setItem('kartPlayerName', v);
+  nameBox.classList.add('hidden');
+  nameInput.blur();
+  setState('title');
+}
+nameInput.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) confirmName(); e.stopPropagation(); });
+document.getElementById('nameOk').addEventListener('click', confirmName);
+setTimeout(() => nameInput.focus(), 0);
 let lastEngine = -10, musicOn = true;
 
 function resetRace() {
@@ -209,6 +269,7 @@ function setState(s) { state = s; stateTime = 0; }
 
 const keys = {};
 addEventListener('keydown', e => {
+  if (state === 'name') return;                    // 이름 입력 중에는 게임 키를 안 받음
   initSqueal();                                    // 소리는 키를 처음 누를 때 준비됨 (브라우저 규칙)
   if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'ShiftLeft', 'ShiftRight'].includes(e.code)) e.preventDefault();
@@ -216,7 +277,9 @@ addEventListener('keydown', e => {
   if (e.code === 'Space' && state === 'race' && !e.repeat && boosts > 0 && boostLeft <= 0) { // 부스트 쓰기
     boosts--; boostLeft = BOOST_TIME; kart.speed = Math.max(kart.speed, 172); playEngine();
   }
-  if (e.code === 'Space' && (state === 'title' || state === 'clear' || state === 'timeover')) {
+  if (e.code === 'KeyN' && (state === 'title' || state === 'clear')) { askName(); return; }   // 이름 바꾸기
+  if (e.code === 'KeyR' && (state === 'race' || state === 'countdown')) { resetRace(); return; } // 처음부터 다시
+  if (e.code === 'Space' && (state === 'title' || state === 'clear')) {
     if (musicOn) sounds.bgm.play().catch(() => {}); // 브라우저는 키를 누른 뒤에야 소리를 허락함
     resetRace();
   }
@@ -295,7 +358,6 @@ function update(dt) {
   if (state !== 'race') { kart.speed *= 0.9; return; }
 
   raceTime += dt;
-  if (raceTime >= TIME_LIMIT) { raceTime = TIME_LIMIT; setState('timeover'); return; }
 
   const road = onRoad(kart.x, kart.y);
   if (boostLeft > 0) boostLeft -= dt;
@@ -413,7 +475,7 @@ function update(dt) {
   } else if (Math.abs(kart.x - START.x) < ROAD / 2 && kart.y < FINISH_Y && kart.y > FINISH_Y - 20) {
     if (lap < LAPS) { lap++; nextCheck = 0; lapFlash = 1.5; return; }   // 다음 바퀴로
     setState('clear');
-    if (!best || raceTime < best) { best = raceTime; localStorage.setItem('kartBest4', best); }
+    lastResult = submitScore(playerName, raceTime);
   }
 }
 
@@ -481,7 +543,7 @@ function buildGroundTexture() {
 function updateCamera(dt) {
   // 드리프트 중엔 카메라가 차체보다 "가는 방향"을 더 따라가서 차가 비스듬히 미끄러지는 게 보임
   const target = kart.moveAngle + kart.slip * 0.35;
-  if (state === 'title' || state === 'countdown') cam.angle = target;
+  if (state === 'name' || state === 'title' || state === 'countdown') cam.angle = target;
   else cam.angle += Math.atan2(Math.sin(target - cam.angle), Math.cos(target - cam.angle)) * Math.min(1, CAM_FOLLOW * dt);
   cam.x = kart.x - Math.cos(cam.angle) * CAM_DIST + (Math.random() - 0.5) * shake * 6;
   cam.y = kart.y - Math.sin(cam.angle) * CAM_DIST + (Math.random() - 0.5) * shake * 6;
@@ -1031,6 +1093,23 @@ function drawBoostGauge() {
   }
 }
 
+// 랭킹표 (오른쪽 패널)
+function drawRanking(x, y, me) {
+  const list = loadRanking(), w = 280, rowH = 28;
+  ctx.fillStyle = 'rgba(10,6,24,0.8)'; ctx.fillRect(x, y, w, 60 + RANK_SIZE * rowH);
+  ctx.strokeStyle = '#ffd83c'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, 60 + RANK_SIZE * rowH);
+  text('랭킹 TOP ' + RANK_SIZE, x + w / 2, y + 36, 22, '#ffd83c', 'center');
+  for (let i = 0; i < RANK_SIZE; i++) {
+    const r = list[i], ry = y + 70 + i * rowH;
+    const mine = r && r.name === me;
+    if (mine) { ctx.fillStyle = 'rgba(255,216,60,0.25)'; ctx.fillRect(x + 6, ry - 20, w - 12, rowH - 2); }
+    const col = i === 0 ? '#ffd83c' : i === 1 ? '#dfe6ee' : i === 2 ? '#e0a070' : '#fff';
+    text((i + 1) + '', x + 26, ry, 18, col, 'center');
+    text(r ? r.name : '-', x + 52, ry, 18, mine ? '#ffd83c' : '#fff');
+    if (r) text(fmt(r.time), x + w - 16, ry, 18, '#fff', 'right');
+  }
+}
+
 function fmt(t) {
   const m = Math.floor(t / 60), s = (t % 60).toFixed(2).padStart(5, '0');
   return m + ':' + s;
@@ -1058,16 +1137,16 @@ function draw(dt) {
   drawGround();
   paintSkids();
   drawWorld();
-  drawMinimap();
+  if (state === 'race' || state === 'countdown') drawMinimap();   // 메뉴 화면에선 작은 지도 숨김
 
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(lo, 0, 0, canvas.width, canvas.height);
 
   // 글자
-  const left = TIME_LIMIT - raceTime;
   if (state === 'race' || state === 'countdown') {
-    text('남은 시간 ' + fmt(left), 20, 40, 28, left < 10 ? '#ff6060' : '#fff');
+    text('기록 ' + fmt(raceTime), 20, 40, 28, '#fff');
+    text(playerName, canvas.width - 20, 72, 18, '#ffd83c', 'right');
     text('바퀴 ' + lap + ' / ' + LAPS + '   체크포인트 ' + nextCheck + ' / ' + CHECKPOINTS.length + (nextCheck === CHECKPOINTS.length ? '  → 결승선으로!' : ''), 20, 72, 18);
     if (hitFlash > 0) text('쿵!', canvas.width / 2, 260, 40, '#ff6060', 'center');
     if (lapFlash > 0) text(lap === LAPS ? '마지막 바퀴!' : lap + '바퀴째!', canvas.width / 2, 210, 48, '#7dff7d', 'center');
@@ -1084,25 +1163,33 @@ function draw(dt) {
   }
   if (state === 'race' && stateTime < 0.8) text('출발!', canvas.width / 2, canvas.height / 2 - 40, 80, '#7dff7d', 'center');
 
+  if (state === 'name') {
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   if (state === 'title') {
     ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    text('우주 카트 레이스 3D', canvas.width / 2, 170, 56, '#ffd83c', 'center');
-    text(fmt(TIME_LIMIT).slice(0, -3) + ' 안에 트랙을 ' + LAPS + '바퀴 완주하세요', canvas.width / 2, 230, 24, '#fff', 'center');
-    text('노란 문(체크포인트)을 순서대로 지나야 해요', canvas.width / 2, 265, 18, '#ccc', 'center');
-    text('Space 로 출발', canvas.width / 2, 340, 30, '#7dff7d', 'center');
-    if (best) text('최고 기록 ' + fmt(best), canvas.width / 2, 385, 20, '#fff', 'center');
+    const cx = 320;
+    text('우주 카트 레이스 3D', cx, 150, 46, '#ffd83c', 'center');
+    text('플레이어: ' + playerName, cx, 205, 24, '#fff', 'center');
+    text('트랙 ' + LAPS + '바퀴를 얼마나 빨리 도는지 재요', cx, 250, 20, '#fff', 'center');
+    text('노란 문(체크포인트)을 순서대로 지나야 해요', cx, 280, 16, '#ccc', 'center');
+    text('Space 로 출발', cx, 345, 30, '#7dff7d', 'center');
+    text('N: 이름 바꾸기', cx, 385, 16, '#ccc', 'center');
+    drawRanking(650, 110, playerName);
     drawCredit();
   }
-  if (state === 'clear' || state === 'timeover') {
-    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    if (state === 'clear') {
-      text('완주!', canvas.width / 2, 180, 70, '#7dff7d', 'center');
-      text('기록 ' + fmt(raceTime) + '   최고 ' + fmt(best), canvas.width / 2, 240, 28, '#fff', 'center');
-    } else {
-      text('시간 초과!', canvas.width / 2, 180, 70, '#ff6060', 'center');
-      text(lap + '바퀴째 체크포인트 ' + nextCheck + ' / ' + CHECKPOINTS.length + ' 까지 갔어요', canvas.width / 2, 240, 26, '#fff', 'center');
-    }
-    text('Space 로 다시 하기', canvas.width / 2, 320, 28, '#ffd83c', 'center');
+  if (state === 'clear') {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const cx = 320, r = lastResult;
+    text('완주!', cx, 140, 64, '#7dff7d', 'center');
+    text(playerName + '  기록 ' + fmt(raceTime), cx, 200, 28, '#fff', 'center');
+    if (r && r.rank > 0 && r.newBest) text('랭킹 ' + r.rank + '등에 올랐어요!', cx, 250, 26, '#ffd83c', 'center');
+    else if (r && r.rank > 0) text('내 최고 기록 ' + fmt(r.prevBest) + ' (' + r.rank + '등) 은 그대로예요', cx, 250, 20, '#ccc', 'center');
+    else text('아쉽게 ' + RANK_SIZE + '등 안에 못 들었어요', cx, 250, 22, '#ccc', 'center');
+    if (r && r.newBest && r.prevBest !== null) text('내 최고 기록 경신! (전: ' + fmt(r.prevBest) + ')', cx, 285, 18, '#7dff7d', 'center');
+    text('Space 로 다시 하기', cx, 345, 28, '#ffd83c', 'center');
+    text('N: 이름 바꾸기', cx, 385, 16, '#ccc', 'center');
+    drawRanking(650, 110, playerName);
     drawCredit();
   }
 }
