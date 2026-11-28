@@ -69,6 +69,47 @@ sounds.bgm.loop = true;
 sounds.bgm.volume = 0.35;
 sounds.engine.volume = 0.7;
 
+// 드리프트 "끼이익" 소리: 소리 파일 없이 브라우저가 직접 만들어 냄 (Web Audio)
+// 지지직 소리(잡음)에서 높은 음만 골라 내고, 떨리는 높은 음을 섞어 타이어가 미끄러지는 소리처럼 만듦
+const SQUEAL = { volume: 0.22, baseFreq: 1500, slipFreq: 1400 };   // 크기, 기본 음 높이, 각도에 따라 올라가는 음
+let audioCtx = null, squealGain = null, squealBand = null, squealOsc = null;
+
+function initSqueal() {
+  if (audioCtx) return;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audioCtx = new AC();
+  const len = audioCtx.sampleRate * 2;                         // 2초짜리 잡음을 계속 반복
+  const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+  const noise = audioCtx.createBufferSource(); noise.buffer = buf; noise.loop = true;
+  squealBand = audioCtx.createBiquadFilter(); squealBand.type = 'bandpass';
+  squealBand.frequency.value = SQUEAL.baseFreq; squealBand.Q.value = 14;      // 좁은 범위 = 날카로운 "끼익"
+  squealOsc = audioCtx.createOscillator(); squealOsc.type = 'triangle';       // 떨리는 높은 음
+  squealOsc.frequency.value = SQUEAL.baseFreq * 0.5;
+  const lfo = audioCtx.createOscillator(); lfo.frequency.value = 9;           // 1초에 9번 떨림
+  const lfoAmt = audioCtx.createGain(); lfoAmt.gain.value = 40;
+  lfo.connect(lfoAmt); lfoAmt.connect(squealOsc.frequency);
+  const oscGain = audioCtx.createGain(); oscGain.gain.value = 0.25;
+  squealGain = audioCtx.createGain(); squealGain.gain.value = 0;              // 처음엔 조용히
+  noise.connect(squealBand); squealBand.connect(squealGain);
+  squealOsc.connect(oscGain); oscGain.connect(squealGain);
+  squealGain.connect(audioCtx.destination);
+  noise.start(); squealOsc.start(); lfo.start();
+}
+
+function updateSqueal() {
+  if (!audioCtx) return;
+  const on = state === 'race' && kart.drifting;
+  const now = audioCtx.currentTime;
+  const loud = on ? SQUEAL.volume * Math.min(1, kart.speed / 120) : 0;      // 빠를수록 크게
+  squealGain.gain.setTargetAtTime(loud, now, on ? 0.04 : 0.08);              // 부드럽게 켜지고 꺼짐
+  const f = SQUEAL.baseFreq + Math.abs(kart.slip) * SQUEAL.slipFreq;         // 많이 꺾일수록 높은 소리
+  squealBand.frequency.setTargetAtTime(f, now, 0.05);
+  squealOsc.frequency.setTargetAtTime(f * 0.5, now, 0.05);
+}
+
 function playEngine() {
   sounds.engine.currentTime = 0;
   sounds.engine.play().catch(() => {});
@@ -161,13 +202,15 @@ function resetRace() {
   skids = []; smoke = []; sparks = [];
   if (tex32) tex32.set(texBase);                   // 땅에 남은 타이어 자국 지우기
   gauge = 0; boosts = 0; boostLeft = 0; gotBoostFlash = 0;
-  raceTime = 0; nextCheck = 0; lap = 1; lapFlash = 0;
+  raceTime = 0; nextCheck = 0; lap = 1; lapFlash = 0; hitFlash = 0; shake = 0;
   setState('countdown');
 }
 function setState(s) { state = s; stateTime = 0; }
 
 const keys = {};
 addEventListener('keydown', e => {
+  initSqueal();                                    // 소리는 키를 처음 누를 때 준비됨 (브라우저 규칙)
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'ShiftLeft', 'ShiftRight'].includes(e.code)) e.preventDefault();
   if (e.code === 'KeyM') { musicOn = !musicOn; musicOn ? sounds.bgm.play().catch(() => {}) : sounds.bgm.pause(); }
   if (e.code === 'Space' && state === 'race' && !e.repeat && boosts > 0 && boostLeft <= 0) { // 부스트 쓰기
@@ -181,6 +224,62 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => keys[e.code] = false);
 
+// ===== 충돌: 가로등·나무·건물은 통과할 수 없음 =====
+const KART_R = 9;             // 카트 크기(동그라미로 생각)
+const BOUNCE = 0.35;          // 벽에 부딪혔을 때 튕기는 정도 (0 = 안 튕김)
+const HIT_SLOW = 0.6;         // 부딪히면 속도가 이만큼으로 줄어듦 (0.6 = 60%)
+let hitFlash = 0, shake = 0;
+
+// 카트(동그라미)가 어떤 물체와 겹치면, 밀어낼 방향(nx, ny)과 겹친 깊이를 돌려줌
+function overlap(o) {
+  if (o.type === 'lamp' || o.type === 'tree') {
+    const r = o.type === 'lamp' ? 4 : 7;           // 기둥 / 나무줄기 굵기
+    const dx = kart.x - o.x, dy = kart.y - o.y, d = Math.hypot(dx, dy);
+    if (d >= r + KART_R) return null;
+    return d > 0.001 ? { nx: dx / d, ny: dy / d, depth: r + KART_R - d } : { nx: 1, ny: 0, depth: r + KART_R };
+  }
+  // 건물: 바닥에 닿은 상자마다 검사 (돌아가 있는 네모)
+  const ca = Math.cos(o.ang), sa = Math.sin(o.ang);
+  let best = null;
+  for (const p of o.parts) {
+    if (p.h0 > 0) continue;
+    const cx = o.x + (p.dx || 0) * ca, cy = o.y + (p.dx || 0) * sa;
+    const rx = kart.x - cx, ry = kart.y - cy;
+    const lx = rx * ca + ry * sa, ly = -rx * sa + ry * ca;                 // 상자 기준 좌표
+    const hw = p.w / 2, hd = p.d / 2;
+    const qx = Math.max(-hw, Math.min(hw, lx)), qy = Math.max(-hd, Math.min(hd, ly));
+    let nx = lx - qx, ny = ly - qy, d = Math.hypot(nx, ny), depth;
+    if (d >= KART_R) continue;
+    if (d < 0.001) {                                                      // 상자 안에 들어가 버렸으면 가장 가까운 벽 쪽으로
+      const ex = hw - Math.abs(lx), ey = hd - Math.abs(ly);
+      if (ex < ey) { nx = Math.sign(lx) || 1; ny = 0; depth = ex + KART_R; } else { nx = 0; ny = Math.sign(ly) || 1; depth = ey + KART_R; }
+    } else { nx /= d; ny /= d; depth = KART_R - d; }
+    const wx = nx * ca - ny * sa, wy = nx * sa + ny * ca;                 // 다시 월드 방향으로
+    if (!best || depth > best.depth) best = { nx: wx, ny: wy, depth };
+  }
+  return best;
+}
+
+function collide() {
+  for (const o of scenery) {
+    const reach = o.type === 'building' ? 200 : 30;
+    if (Math.abs(o.x - kart.x) > reach || Math.abs(o.y - kart.y) > reach) continue;
+    const hit = overlap(o);
+    if (!hit) continue;
+    kart.x += hit.nx * hit.depth;                  // 겹친 만큼 밖으로 밀어냄
+    kart.y += hit.ny * hit.depth;
+    let vx = Math.cos(kart.moveAngle) * kart.speed, vy = Math.sin(kart.moveAngle) * kart.speed;
+    const vn = vx * hit.nx + vy * hit.ny;
+    if (vn < 0) {                                  // 벽 쪽으로 가던 힘은 없애고 살짝 튕김
+      vx -= (1 + BOUNCE) * vn * hit.nx; vy -= (1 + BOUNCE) * vn * hit.ny;
+      vx *= HIT_SLOW; vy *= HIT_SLOW;
+      kart.speed = Math.hypot(vx, vy);
+      if (kart.speed > 1) kart.moveAngle = Math.atan2(vy, vx);
+      if (-vn > 40) { hitFlash = 0.6; shake = Math.min(1, -vn / 150); kart.drifting = false; }   // 세게 부딪히면 쿵!
+    }
+  }
+}
+
 // ===== 5. 매 프레임 계산 =====
 function update(dt) {
   stateTime += dt;
@@ -192,6 +291,7 @@ function update(dt) {
   sparks = sparks.filter(p => p.life > 0);
 
   if (state === 'countdown' && stateTime >= 3) { setState('race'); playEngine(); lastEngine = 0; }
+  updateSqueal();
   if (state !== 'race') { kart.speed *= 0.9; return; }
 
   raceTime += dt;
@@ -282,6 +382,9 @@ function update(dt) {
 
   kart.x += Math.cos(kart.moveAngle) * kart.speed * dt;
   kart.y += Math.sin(kart.moveAngle) * kart.speed * dt;
+  collide();
+  if (hitFlash > 0) hitFlash -= dt;
+  shake = Math.max(0, shake - dt * 3);
 
   // 드리프트 자국과 연기
   if (kart.drifting) {
@@ -370,6 +473,7 @@ function buildGroundTexture() {
     t.fillStyle = (i + j) % 2 ? '#111' : '#fff';
     t.fillRect(left + i * s, FINISH_Y - 24 + j * s, s, s);
   }
+  paintSceneryOnGround(t);                                                             // 가로등 불빛, 건물 그림자, 나무 빛
   tex32 = new Uint32Array(t.getImageData(0, 0, texW, texH).data.buffer);
   texBase = tex32.slice();                                                             // 다시 하기 때 타이어 자국 지우는 용
 }
@@ -379,8 +483,8 @@ function updateCamera(dt) {
   const target = kart.moveAngle + kart.slip * 0.35;
   if (state === 'title' || state === 'countdown') cam.angle = target;
   else cam.angle += Math.atan2(Math.sin(target - cam.angle), Math.cos(target - cam.angle)) * Math.min(1, CAM_FOLLOW * dt);
-  cam.x = kart.x - Math.cos(cam.angle) * CAM_DIST;
-  cam.y = kart.y - Math.sin(cam.angle) * CAM_DIST;
+  cam.x = kart.x - Math.cos(cam.angle) * CAM_DIST + (Math.random() - 0.5) * shake * 6;
+  cam.y = kart.y - Math.sin(cam.angle) * CAM_DIST + (Math.random() - 0.5) * shake * 6;
   cam.focal += ((boostLeft > 0 ? FOCAL - 30 : FOCAL) - cam.focal) * Math.min(1, 4 * dt); // 부스트 땐 화면이 넓어져 빨라 보임
 }
 
@@ -445,17 +549,87 @@ function paintSkids() {
   }
 }
 
-// ── 카트: 상자 몇 개를 3D 로 그림 (x = 앞뒤, y = 좌우, z = 높이) ──
-const KART_BOXES = [
-  { x: [-12, -5], y: [-12, -8], z: [0, 6], color: '#1a1a1a' },               // 뒷바퀴
-  { x: [-12, -5], y: [8, 12],   z: [0, 6], color: '#1a1a1a' },
-  { x: [5, 11],   y: [-11, -8], z: [0, 5], color: '#1a1a1a', steer: true },  // 앞바퀴 (핸들 따라 꺾임)
-  { x: [5, 11],   y: [8, 11],   z: [0, 5], color: '#1a1a1a', steer: true },
-  { x: [-13, 13], y: [-8, 8],   z: [2, 7], color: '#e8b010' },               // 몸통
-  { x: [9, 15],   y: [-6, 6],   z: [2, 6], color: '#f6d050' },               // 앞코
-  { x: [-15, -12], y: [-9, 9],  z: [3, 6.5], color: '#c03020' },             // 뒤 범퍼 (운전사가 가려지지 않게 낮게)
-  { x: [-9, 3],   y: [-6, 6],   z: [7, 8], color: '#3a2a24' },               // 운전석
+// ── 카트 3D 모델: 깔끔한 부품들 (x = 앞뒤, y = 좌우, z = 높이) ──
+// 부품마다 다각형 여러 개로 만들고, 밝고 고른 조명으로 칠함
+const KART_SCALE = 0.72;     // 카트 크기 (1 = 원래 크기, 작을수록 작아짐)
+const WHEEL_R = 4.5, WHEEL_W = 4.2;   // 바퀴 반지름과 폭 (앞뒤 모두 같음)
+const KART_COLORS = {
+  body: '#ffc21a',     // 노란 차체
+  accent: '#e8262d',   // 빨간 포인트
+  stripe: '#ffffff',   // 흰 줄
+  frame: '#3a3d45',    // 바닥 프레임
+  seat: '#1f5fe0',     // 파란 시트
+  metal: '#c8ced8',    // 은색 엔진·휠
+  tire: '#1c1c22',     // 타이어
+  dark: '#25272d',     // 범퍼·핸들
+};
+
+// 상자 하나 → 면 6개
+function boxPolys(x0, x1, y0, y1, z0, z1, color) {
+  const P = (x, y, z) => [x, y, z];
+  return [
+    [P(x0, y0, z1), P(x1, y0, z1), P(x1, y1, z1), P(x0, y1, z1)],   // 위
+    [P(x0, y0, z0), P(x0, y1, z0), P(x1, y1, z0), P(x1, y0, z0)],   // 아래
+    [P(x1, y0, z0), P(x1, y1, z0), P(x1, y1, z1), P(x1, y0, z1)],   // 앞
+    [P(x0, y0, z0), P(x0, y0, z1), P(x0, y1, z1), P(x0, y1, z0)],   // 뒤
+    [P(x0, y0, z0), P(x1, y0, z0), P(x1, y0, z1), P(x0, y0, z1)],   // 왼쪽
+    [P(x0, y1, z0), P(x0, y1, z1), P(x1, y1, z1), P(x1, y1, z0)],   // 오른쪽
+  ].map(pts => ({ pts, color }));
+}
+// 꼭짓점 8개로 만든 쐐기 모양 (앞 노즈처럼 앞쪽이 낮고 좁은 모양)
+function wedgePolys(c, color) {   // c: [뒤아래왼, 뒤아래오, 뒤위왼, 뒤위오, 앞아래왼, 앞아래오, 앞위왼, 앞위오]
+  return [[2, 3, 7, 6], [0, 4, 5, 1], [4, 6, 7, 5], [0, 1, 3, 2], [0, 2, 6, 4], [1, 5, 7, 3]]
+    .map(q => ({ pts: q.map(i => c[i]), color }));
+}
+
+const KART_PARTS = [
+  ...boxPolys(-14, 14, -8, 8, 1.2, 2.4, KART_COLORS.frame),                 // 바닥 프레임
+  ...wedgePolys([[4, -8, 2.4], [4, 8, 2.4], [4, -7, 6.5], [4, 7, 6.5],      // 앞 노즈 (노란 쐐기)
+                 [17, -6, 2.0], [17, 6, 2.0], [17, -5, 4.2], [17, 5, 4.2]], KART_COLORS.body),
+  ...boxPolys(10, 16.5, -1.2, 1.2, 4.25, 4.75, KART_COLORS.accent),         // 노즈 위 빨간 줄
+  ...boxPolys(17, 19, -9, 9, 1.4, 3.2, KART_COLORS.dark),                   // 앞 범퍼
+  ...boxPolys(-6, 7, -12.5, -8, 2.4, 6.2, KART_COLORS.body),                // 왼쪽 사이드 포드
+  ...boxPolys(-6, 7, 8, 12.5, 2.4, 6.2, KART_COLORS.body),                  // 오른쪽 사이드 포드
+  ...boxPolys(-5, 6, -12.6, -8, 6.2, 6.7, KART_COLORS.stripe),              // 사이드 포드 위 흰 줄
+  ...boxPolys(-5, 6, 8, 12.6, 6.2, 6.7, KART_COLORS.stripe),
+  ...boxPolys(-6, 7, -12.7, -12.5, 3.2, 5.0, KART_COLORS.accent),           // 옆면 빨간 줄
+  ...boxPolys(-6, 7, 12.5, 12.7, 3.2, 5.0, KART_COLORS.accent),
+  ...boxPolys(-8, -1, -5, 5, 2.4, 4.0, KART_COLORS.seat),                   // 시트 바닥
+  ...boxPolys(-9.5, -7.5, -5, 5, 2.4, 11, KART_COLORS.seat),                // 시트 등받이
+  ...boxPolys(-15, -9.5, 2, 8.5, 2.4, 8.5, KART_COLORS.metal),              // 엔진
+  ...boxPolys(-14, -10.5, 2.5, 8, 8.5, 9.3, KART_COLORS.accent),            // 엔진 뚜껑
+  ...boxPolys(-19, -13, 5.2, 7.2, 6.2, 7.8, KART_COLORS.metal),             // 배기관
+  ...boxPolys(-19.5, -17, -12, 12, 1.8, 4.2, KART_COLORS.dark),             // 뒤 범퍼
+  ...boxPolys(2, 8, -0.6, 0.6, 2.4, 8, KART_COLORS.dark),                   // 핸들 기둥
+  ...boxPolys(1.4, 2.4, -3.5, 3.5, 7.4, 10.2, KART_COLORS.dark),            // 핸들
+  ...boxPolys(12.5, 15, -3, 3, 4.3, 5.6, KART_COLORS.stripe),               // 번호판 (흰색)
 ];
+
+// 바퀴: 옆으로 누운 원기둥 (각진 10각형)
+function wheelPolys(cx, cy, r, w, steer) {
+  const N = 10, polys = [];
+  const ring = (y) => Array.from({ length: N }, (_, i) => {
+    const a = i / N * Math.PI * 2;
+    return [Math.cos(a) * r, y, r + Math.sin(a) * r];
+  });
+  const inner = ring(-w / 2), outer = ring(w / 2);
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N;
+    polys.push({ pts: [inner[i], inner[j], outer[j], outer[i]], color: KART_COLORS.tire });   // 타이어 바닥면
+  }
+  polys.push({ pts: inner.slice().reverse(), color: KART_COLORS.tire });                     // 안쪽 옆면
+  const side = cy > 0 ? 1 : -1;                                                             // 바깥쪽 옆면 + 은색 휠
+  polys.push({ pts: (side > 0 ? outer : inner).slice(), color: KART_COLORS.tire });
+  polys.push({ pts: Array.from({ length: N }, (_, i) => {
+    const a = i / N * Math.PI * 2;
+    return [Math.cos(a) * r * 0.58, side * (w / 2 + 0.15), r + Math.sin(a) * r * 0.58];
+  }), color: KART_COLORS.metal });
+  // 꺾고(steer) 제자리로 옮기기
+  const cs = Math.cos(steer), sn = Math.sin(steer);
+  for (const p of polys) p.pts = p.pts.map(([x, y, z]) => [cx + x * cs - y * sn, cy + x * sn + y * cs, z]);
+  return polys;
+}
+
 function shade(hex, f) {
   const n = parseInt(hex.slice(1), 16);
   const c = v => Math.min(255, Math.round(v * f));
@@ -464,37 +638,38 @@ function shade(hex, f) {
 
 function drawKart3D(bump) {
   const ca = Math.cos(kart.angle), sa = Math.sin(kart.angle);
+  const st = kart.steerVis || 0;
+  const polys = KART_PARTS.concat(
+    wheelPolys(11, -12, WHEEL_R, WHEEL_W, st), wheelPolys(11, 12, WHEEL_R, WHEEL_W, st),   // 앞바퀴 (핸들 따라 꺾임)
+    wheelPolys(-11, -12, WHEEL_R, WHEEL_W, 0), wheelPolys(-11, 12, WHEEL_R, WHEEL_W, 0));   // 뒷바퀴 (앞바퀴와 같은 크기)
+  // 빛: 카메라 쪽 위에서 고르게 비춤 → 그림자가 적고 모든 부품이 잘 보임
+  const lx = -Math.cos(cam.angle) * 0.5, ly = -Math.sin(cam.angle) * 0.5, lz = 0.85;
   const faces = [];
-  for (const b of KART_BOXES) {
-    const cx = (b.x[0] + b.x[1]) / 2, cy = (b.y[0] + b.y[1]) / 2;
-    const st = b.steer ? (kart.steerVis || 0) : 0;
-    const pts = [];
-    for (const lx of b.x) for (const lz of b.z) for (const ly of b.y) {
-      // 앞바퀴는 자기 가운데를 기준으로 꺾음
-      let px = lx, py = ly;
-      if (st) { const ox = lx - cx, oy = ly - cy; px = cx + ox * Math.cos(st) - oy * Math.sin(st); py = cy + ox * Math.sin(st) + oy * Math.cos(st); }
-      const p = project(kart.x + px * ca - py * sa, kart.y + px * sa + py * ca, lz + bump);
-      if (!p) return;
-      pts.push(p);
-    }
-    // 꼭짓점 순서: (x0,z0,y0)(x0,z0,y1)(x0,z1,y0)(x0,z1,y1)(x1,z0,y0)(x1,z0,y1)(x1,z1,y0)(x1,z1,y1)
-    const quads = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5], [2, 3, 7, 6]];
-    const light = [0.62, 0.62, 0.8, 0.8, 1.12];   // 뒤·앞 / 옆 / 위 밝기
-    quads.forEach((q, i) => {
-      const poly = q.map(j => pts[j]);
-      faces.push({ poly, depth: poly.reduce((s, p) => s + p.depth, 0) / 4, color: shade(b.color, light[i]) });
+  for (const poly of polys) {
+    const world = poly.pts.map(([x0, y0, z0]) => {
+      const x = x0 * KART_SCALE, y = y0 * KART_SCALE, z = z0 * KART_SCALE;
+      return [kart.x + x * ca - y * sa, kart.y + x * sa + y * ca, z + bump];
     });
+    const scr = world.map(([x, y, z]) => project(x, y, z));
+    if (scr.some(p => !p)) return;
+    // 면의 방향(법선)으로 밝기 정하기
+    const [a, b, c] = world;
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const nl = Math.hypot(nx, ny, nz) || 1;
+    const lit = Math.abs((nx * lx + ny * ly + nz * lz) / nl);
+    faces.push({ scr, depth: scr.reduce((s, p) => s + p.depth, 0) / scr.length, color: shade(poly.color, 0.8 + 0.32 * lit) });
   }
   faces.sort((a, b) => b.depth - a.depth);       // 먼 면부터 그림
   for (const f of faces) {
     g.fillStyle = f.color;
-    g.beginPath(); f.poly.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)); g.closePath(); g.fill();
+    g.beginPath(); f.scr.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)); g.closePath(); g.fill();
   }
 }
 
 function drawDriver(bump) {
-  const seatX = kart.x - Math.cos(kart.angle) * 3, seatY = kart.y - Math.sin(kart.angle) * 3;
-  const p = project(seatX, seatY, 7.5 + bump);
+  const seatX = kart.x - Math.cos(kart.angle) * 4 * KART_SCALE, seatY = kart.y - Math.sin(kart.angle) * 4 * KART_SCALE;
+  const p = project(seatX, seatY, 4.5 * KART_SCALE + bump);
   if (!p) return;
   const steer = state === 'race' ? (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0) : 0;
   const leanTarget = kart.drifting ? kart.driftDir * 1.4 : steer;
@@ -508,7 +683,7 @@ function drawDriver(bump) {
   const a = ACTIONS[act];
   const f = act === 'walk' ? 0 : Math.min(Math.floor(stateTime * a.fps), a.frames - 1);
   const cropH = act === 'walk' ? 15 : MAGE.fh;
-  const s = p.k * 0.62;                                     // 그림 1픽셀 = 월드 0.62칸
+  const s = p.k * 0.62 * KART_SCALE;                                     // 그림 1픽셀 = 월드 0.62칸
   g.save();
   g.translate(Math.round(p.x), Math.round(p.y));
   g.rotate(kart.lean * 0.12);
@@ -520,9 +695,9 @@ function drawDriver(bump) {
 function drawBoostFlame() {
   if (boostLeft <= 0) return;
   const ca = Math.cos(kart.angle), sa = Math.sin(kart.angle);
-  const p = project(kart.x - ca * 17, kart.y - sa * 17, 6);
+  const p = project(kart.x + (-ca * 20 - sa * 6.2) * KART_SCALE, kart.y + (-sa * 20 + ca * 6.2) * KART_SCALE, 7 * KART_SCALE);
   if (!p) return;
-  const len = (5 + Math.random() * 5) * p.k * 0.8;
+  const len = (5 + Math.random() * 5) * p.k * 0.8 * KART_SCALE;
   g.fillStyle = '#ff7a1a'; g.fillRect(p.x - len / 2, p.y - len / 2, len, len);
   g.fillStyle = '#ffe14a'; g.fillRect(p.x - len / 4, p.y - len / 4, len / 2, len / 2);
 }
@@ -568,6 +743,243 @@ function gate(cx, cy, nx, ny, colorA, colorB, alpha) {
   g.globalAlpha = 1;
 }
 
+// ── 지형물: 가로등, 도시 건물, 신비로운 나무 ──
+// 지형물은 도로 밖에만 있고 부딪히지 않음 (보기만 하는 장식)
+const SCENERY_DRAW_DIST = 1700;      // 이 거리보다 먼 건 안 그림
+const FOG_RGB = [36, 18, 56];        // 멀리 있는 건 이 색(안개)에 섞임
+let scenery = [];
+
+function seeded(seed) {              // 매번 같은 자리에 놓이도록 정해진 순서의 난수
+  return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+function distToTrack(x, y) {
+  let best = Infinity;
+  for (let i = 0; i < TRACK.length; i++) {
+    const a = TRACK[i], b = TRACK[(i + 1) % TRACK.length];
+    best = Math.min(best, distToSegment(x, y, a[0], a[1], b[0], b[1]));
+  }
+  return best;
+}
+function trackDir(i) {               // 트랙 i번째 점에서 도로가 가는 방향
+  const a = TRACK[(i - 1 + TRACK.length) % TRACK.length], b = TRACK[(i + 1) % TRACK.length];
+  return Math.atan2(b[1] - a[1], b[0] - a[0]);
+}
+function fogMix(hex, depth, extra) {
+  const n = parseInt(hex.slice(1), 16);
+  const f = Math.max(0, Math.min(1, (depth - 450) / (SCENERY_DRAW_DIST - 450)));
+  const m = extra || 1;
+  const c = (v, i) => Math.round(Math.min(255, v * m) * (1 - f) + FOG_RGB[i] * f);
+  return 'rgb(' + c(n >> 16, 0) + ',' + c((n >> 8) & 255, 1) + ',' + c(n & 255, 2) + ')';
+}
+
+function generateScenery() {
+  const rnd = seeded(2026);
+  scenery = [];
+  const taken = [];                                     // 이미 놓인 것들의 자리 (겹치지 않게)
+  const free = (x, y, r) => taken.every(t => Math.hypot(t.x - x, t.y - y) > t.r + r + 12);
+  const n = TRACK.length;
+
+  // 1) 가로등: 도로 양쪽에 번갈아, 팔이 도로 위로 뻗음
+  for (let i = 0; i < n; i += 2) {
+    const side = (i / 2) % 2 ? 1 : -1;
+    const ang = trackDir(i), nx = -Math.sin(ang), ny = Math.cos(ang);
+    const [px, py] = TRACK[i];
+    const bx = px + nx * side * (ROAD / 2 + 18), by = py + ny * side * (ROAD / 2 + 18);
+    scenery.push({ type: 'lamp', x: bx, y: by, ax: bx - nx * side * 24, ay: by - ny * side * 24 });
+    taken.push({ x: bx, y: by, r: 6 });
+  }
+
+  // 2) 건물: 도로를 따라 양쪽으로 도시처럼 (크기와 모양이 다 다름)
+  const facades = ['#2b2f4a', '#33284a', '#1f3a4a', '#3a2a40', '#2a3a3a', '#40304a', '#283048'];
+  const windowsC = ['#ffd77a', '#7ae8ff', '#ff9ad8', '#c8ff7a', '#ffffff'];
+  const neon = ['#ff4fd8', '#4ff0ff', '#ffd84f', '#7dff7d', '#ff8a4f', '#a07dff'];
+  for (let i = 0; i < n; i++) for (const side of [1, -1]) for (let tries = 0; tries < 2; tries++) {
+    const ang = trackDir(i), nx = -Math.sin(ang), ny = Math.cos(ang);
+    const shape = ['tower', 'tower', 'stepped', 'antenna', 'wide', 'twin'][(rnd() * 6) | 0];
+    let w = 50 + rnd() * 70, d = 50 + rnd() * 70, h = 90 + rnd() * 260;
+    if (shape === 'wide') { w = 120 + rnd() * 80; d = 70 + rnd() * 50; h = 50 + rnd() * 60; }
+    const r = Math.hypot(w, d) / 2;
+    const off = ROAD / 2 + 40 + r + rnd() * 380;
+    const [px, py] = TRACK[i];
+    const x = px + nx * side * off + (rnd() - 0.5) * 80, y = py + ny * side * off + (rnd() - 0.5) * 80;
+    if (distToTrack(x, y) < ROAD / 2 + r + 30 || !free(x, y, r)) continue;
+    const parts = [{ w, d, h0: 0, h1: h }];
+    if (shape === 'stepped') {                          // 위로 갈수록 좁아지는 계단 모양
+      parts.push({ w: w * 0.7, d: d * 0.7, h0: h, h1: h + 50 + rnd() * 80 });
+      parts.push({ w: w * 0.4, d: d * 0.4, h0: parts[1].h1, h1: parts[1].h1 + 30 + rnd() * 50 });
+    }
+    if (shape === 'twin') {                             // 두 동짜리
+      parts[0] = { w: w * 0.42, d, h0: 0, h1: h, dx: -w * 0.29 };
+      parts.push({ w: w * 0.42, d, h0: 0, h1: h * (0.7 + rnd() * 0.5), dx: w * 0.29 });
+    }
+    const top = Math.max(...parts.map(p => p.h1));
+    scenery.push({ type: 'building', x, y, ang, parts, top, seed: (rnd() * 1e9) | 0,
+                   color: facades[(rnd() * facades.length) | 0], win: windowsC[(rnd() * windowsC.length) | 0],
+                   neon: neon[(rnd() * neon.length) | 0], antenna: shape === 'antenna', sign: shape === 'wide' });
+    taken.push({ x, y, r });
+  }
+
+  // 3) 신비로운 나무: 건물 사이 빈 곳과 도로 가까이에
+  const leaf = [['#5ff0d0', '#1f8f8a'], ['#ff7ae0', '#9a2f8c'], ['#9a8cff', '#4a3ab0'], ['#7affa0', '#2f8f50']];
+  for (let i = 0; i < n; i++) for (let k = 0; k < 2; k++) {
+    const side = rnd() < 0.5 ? 1 : -1;
+    const ang = trackDir(i), nx = -Math.sin(ang), ny = Math.cos(ang);
+    const [px, py] = TRACK[i];
+    const off = ROAD / 2 + 35 + rnd() * 160;
+    const x = px + nx * side * off + (rnd() - 0.5) * 50, y = py + ny * side * off + (rnd() - 0.5) * 50;
+    const h = 45 + rnd() * 60;
+    if (distToTrack(x, y) < ROAD / 2 + 25 || !free(x, y, 16)) continue;
+    const c = leaf[(rnd() * leaf.length) | 0];
+    const orbs = Array.from({ length: 5 + ((rnd() * 3) | 0) }, () => ({
+      dx: (rnd() - 0.5) * 34, dy: (rnd() - 0.5) * 34, z: h * (0.6 + rnd() * 0.4), r: 7 + rnd() * 9 }));
+    scenery.push({ type: 'tree', x, y, h, light: c[0], dark: c[1], orbs, bend: (rnd() - 0.5) * 16, phase: rnd() * 6 });
+    taken.push({ x, y, r: 16 });
+  }
+}
+
+// 땅 그림에 칠하는 것: 가로등 불빛 웅덩이, 건물 그림자, 나무 아래 빛
+function paintSceneryOnGround(t) {
+  for (const o of scenery) {
+    if (o.type === 'lamp') {
+      const gr = t.createRadialGradient(o.ax, o.ay, 0, o.ax, o.ay, 38);
+      gr.addColorStop(0, 'rgba(255,230,150,0.45)'); gr.addColorStop(1, 'rgba(255,230,150,0)');
+      t.fillStyle = gr; t.beginPath(); t.arc(o.ax, o.ay, 38, 0, Math.PI * 2); t.fill();
+    } else if (o.type === 'building') {
+      t.save(); t.translate(o.x, o.y); t.rotate(o.ang);
+      t.fillStyle = 'rgba(0,0,0,0.45)';
+      const p = o.parts[0], w = o.parts.length > 1 && o.parts[1].dx ? p.w * 2.4 : p.w;
+      t.fillRect(-w / 2 - 8, -p.d / 2 - 8, w + 16, p.d + 16);
+      t.restore();
+    } else if (o.type === 'tree') {
+      const gr = t.createRadialGradient(o.x, o.y, 0, o.x, o.y, 30);
+      gr.addColorStop(0, o.light + '66'); gr.addColorStop(1, o.light + '00');
+      t.fillStyle = gr; t.beginPath(); t.arc(o.x, o.y, 30, 0, Math.PI * 2); t.fill();
+    }
+  }
+}
+
+function drawLamp(o, B) {
+  const T = project(o.x, o.y, 34), A = project(o.ax, o.ay, 34);
+  if (!T || !A) return;
+  g.strokeStyle = fogMix('#3a3448', B.depth); g.lineCap = 'butt';
+  g.lineWidth = Math.max(1, 1.6 * B.k);
+  g.beginPath(); g.moveTo(B.x, B.y); g.lineTo(T.x, T.y); g.lineTo(A.x, A.y); g.stroke();
+  const r = Math.max(1, 3.2 * A.k);
+  g.fillStyle = 'rgba(255,230,150,0.3)'; g.beginPath(); g.arc(A.x, A.y + r * 0.5, r * 2.6, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff3c0'; g.fillRect(A.x - r, A.y, r * 2, Math.max(1, r * 0.8));
+}
+
+// 건물 한 층(상자)의 보이는 옆면을 그림
+function drawBlock(o, p, ca, sa) {
+  const ox = o.x + (p.dx || 0) * ca, oy = o.y + (p.dx || 0) * sa;
+  const hw = p.w / 2, hd = p.d / 2;
+  const corners = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([lx, ly]) => [ox + lx * ca - ly * sa, oy + lx * sa + ly * ca]);
+  const faces = [];
+  for (let s = 0; s < 4; s++) {
+    const c0 = corners[s], c1 = corners[(s + 1) % 4];
+    const mx = (c0[0] + c1[0]) / 2, my = (c0[1] + c1[1]) / 2;
+    const nx = mx - ox, ny = my - oy;                                   // 바깥쪽 방향
+    if (nx * (cam.x - mx) + ny * (cam.y - my) <= 0) continue;           // 카메라 반대쪽 면은 안 보임
+    const q = [project(c0[0], c0[1], p.h0), project(c1[0], c1[1], p.h0), project(c1[0], c1[1], p.h1), project(c0[0], c0[1], p.h1)];
+    if (q.some(v => !v)) continue;
+    faces.push({ q, s, len: Math.hypot(c1[0] - c0[0], c1[1] - c0[1]), depth: (q[0].depth + q[1].depth) / 2 });
+  }
+  faces.sort((a, b) => b.depth - a.depth);
+  for (const f of faces) {
+    const [a, b, c, d] = f.q;
+    const bright = f.s % 2 ? 0.8 : 1.05;                                 // 면마다 밝기를 다르게
+    g.fillStyle = fogMix(o.color, f.depth, bright);
+    g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.lineTo(c.x, c.y); g.lineTo(d.x, d.y); g.closePath(); g.fill();
+    // 창문 (가까울 때만)
+    const kk = (a.k + b.k) / 2;
+    if (kk > 0.12) {
+      const cols = Math.max(1, Math.floor(f.len / 13)), rows = Math.max(1, Math.floor((p.h1 - p.h0) / 15));
+      const sz = Math.max(1, 4.5 * kk);
+      g.fillStyle = fogMix(o.win, f.depth);
+      for (let r = 0; r < rows; r++) for (let cI = 0; cI < cols; cI++) {
+        const hsh = Math.sin(o.seed + r * 12.9898 + cI * 78.233 + f.s * 37.7) * 43758.5453;
+        if (hsh - Math.floor(hsh) > 0.55) continue;                     // 불 꺼진 창문
+        const u = (cI + 0.5) / cols, v = (r + 0.5) / rows;
+        const bx = a.x + (b.x - a.x) * u, by = a.y + (b.y - a.y) * u;
+        const tx = d.x + (c.x - d.x) * u, ty = d.y + (c.y - d.y) * u;
+        g.fillRect(bx + (tx - bx) * v - sz / 2, by + (ty - by) * v - sz / 2, sz, sz);
+      }
+    }
+    // 지붕 테두리 네온
+    g.strokeStyle = fogMix(o.neon, f.depth); g.lineWidth = Math.max(1, 1.5 * (c.k + d.k) / 2);
+    g.beginPath(); g.moveTo(d.x, d.y); g.lineTo(c.x, c.y); g.stroke();
+  }
+}
+
+function drawBuilding(o) {
+  const ca = Math.cos(o.ang), sa = Math.sin(o.ang);
+  for (const p of o.parts) drawBlock(o, p, ca, sa);
+  if (o.antenna) {                                                     // 안테나 + 깜빡이는 빨간 불
+    const a = project(o.x, o.y, o.top), b = project(o.x, o.y, o.top + 45);
+    if (a && b) {
+      g.strokeStyle = fogMix('#8a8aa0', a.depth); g.lineWidth = Math.max(1, a.k);
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      if (Math.sin(stateTime * 4 + o.seed) > 0) { g.fillStyle = '#ff3040'; const r = Math.max(1, 2.5 * b.k); g.fillRect(b.x - r, b.y - r, r * 2, r * 2); }
+    }
+  }
+  if (o.sign) {                                                        // 낮은 건물 지붕의 네온 간판
+    const p = o.parts[0];
+    const l = project(o.x - ca * p.w * 0.35, o.y - sa * p.w * 0.35, p.h1 + 4), r = project(o.x + ca * p.w * 0.35, o.y + sa * p.w * 0.35, p.h1 + 4);
+    const l2 = project(o.x - ca * p.w * 0.35, o.y - sa * p.w * 0.35, p.h1 + 22), r2 = project(o.x + ca * p.w * 0.35, o.y + sa * p.w * 0.35, p.h1 + 22);
+    if (l && r && l2 && r2) {
+      g.fillStyle = fogMix(o.neon, l.depth);
+      g.globalAlpha *= 0.55 + 0.45 * Math.abs(Math.sin(stateTime * 2 + o.seed));
+      g.beginPath(); g.moveTo(l.x, l.y); g.lineTo(r.x, r.y); g.lineTo(r2.x, r2.y); g.lineTo(l2.x, l2.y); g.closePath(); g.fill();
+      g.globalAlpha = 1;
+    }
+  }
+}
+
+function drawTree(o, B) {
+  const sway = Math.sin(stateTime * 1.2 + o.phase) * 2;
+  const M = project(o.x + o.bend * 0.5, o.y, o.h * 0.35), T = project(o.x + o.bend + sway, o.y, o.h * 0.7);
+  if (!M || !T) return;
+  // 구불구불한 줄기
+  g.strokeStyle = fogMix('#3a2448', B.depth); g.lineCap = 'round';
+  g.lineWidth = Math.max(1, 4 * B.k); g.beginPath(); g.moveTo(B.x, B.y); g.lineTo(M.x, M.y); g.stroke();
+  g.lineWidth = Math.max(1, 2.6 * B.k); g.beginPath(); g.moveTo(M.x, M.y); g.lineTo(T.x, T.y); g.stroke();
+  // 빛나는 잎 덩어리
+  const orbs = o.orbs.map(b => ({ b, p: project(o.x + b.dx + o.bend + sway, o.y + b.dy, b.z) })).filter(v => v.p).sort((a, b) => b.p.depth - a.p.depth);
+  for (const { b, p } of orbs) {
+    const r = b.r * p.k;
+    g.fillStyle = o.light; g.globalAlpha *= 0.22;
+    g.beginPath(); g.arc(p.x, p.y, r * 1.8, 0, Math.PI * 2); g.fill();
+    g.globalAlpha /= 0.22;
+    g.fillStyle = fogMix(o.dark, p.depth); g.beginPath(); g.arc(p.x, p.y, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = fogMix(o.light, p.depth); g.beginPath(); g.arc(p.x - r * 0.25, p.y - r * 0.25, r * 0.6, 0, Math.PI * 2); g.fill();
+  }
+  // 주위를 떠다니는 반딧불
+  for (let i = 0; i < 4; i++) {
+    const a = stateTime * 0.8 + i * 1.57 + o.phase;
+    const p = project(o.x + Math.cos(a) * 22, o.y + Math.sin(a) * 22, o.h * 0.5 + Math.sin(stateTime * 1.7 + i) * 12);
+    if (!p) continue;
+    const s = Math.max(1, 1.6 * p.k);
+    g.fillStyle = '#fffbd0'; g.fillRect(p.x - s / 2, p.y - s / 2, s, s);
+  }
+}
+
+function sceneryThings() {
+  const out = [];
+  for (const o of scenery) {
+    const B = project(o.x, o.y, 0);
+    if (!B || B.depth < 10 || B.depth > SCENERY_DRAW_DIST) continue;
+    const margin = o.type === 'building' ? 260 * B.k + 40 : 80;
+    if (B.x < -margin || B.x > W + margin) continue;                    // 화면 밖이면 건너뜀
+    out.push({ depth: B.depth, draw: () => {
+      if (o.type === 'building') drawBuilding(o);
+      else if (o.type === 'lamp') drawLamp(o, B);
+      else drawTree(o, B);
+    } });
+  }
+  return out;
+}
+
 function depthOf(x, y) { const p = project(x, y, 0); return p ? p.depth : -1; }
 
 function drawWorld() {
@@ -584,6 +996,7 @@ function drawWorld() {
     const c = CHECKPOINTS[nextCheck];
     things.push({ depth: depthOf(c.x, c.y), draw: () => gate(c.x, c.y, nx, ny, '#ffd83c', '#ff8a1a', 0.65 + 0.35 * Math.sin(stateTime * 6)) });
   }
+  things.push(...sceneryThings());
   things.push({ depth: CAM_DIST, draw: () => { drawKart3D(bump); drawBoostFlame(); drawDriver(bump); } });
   things.filter(t => t.depth > 0).sort((a, b) => b.depth - a.depth).forEach(t => t.draw());
   drawParticles();
@@ -656,6 +1069,7 @@ function draw(dt) {
   if (state === 'race' || state === 'countdown') {
     text('남은 시간 ' + fmt(left), 20, 40, 28, left < 10 ? '#ff6060' : '#fff');
     text('바퀴 ' + lap + ' / ' + LAPS + '   체크포인트 ' + nextCheck + ' / ' + CHECKPOINTS.length + (nextCheck === CHECKPOINTS.length ? '  → 결승선으로!' : ''), 20, 72, 18);
+    if (hitFlash > 0) text('쿵!', canvas.width / 2, 260, 40, '#ff6060', 'center');
     if (lapFlash > 0) text(lap === LAPS ? '마지막 바퀴!' : lap + '바퀴째!', canvas.width / 2, 210, 48, '#7dff7d', 'center');
     text('속도 ' + Math.round(Math.abs(kart.speed)), canvas.width - 20, 40, 24, '#fff', 'right');
     if (!onRoad(kart.x, kart.y) && state === 'race') text('도로 밖! 느려져요', canvas.width / 2, 120, 22, '#ffd83c', 'center');
@@ -705,6 +1119,7 @@ function loop(t) {
 
 loadAll()
   .then(() => {
+    generateScenery();
     buildGroundTexture();
     Object.assign(kart, { x: START.x, y: START.y, angle: START.angle, moveAngle: START.angle });
     requestAnimationFrame(loop);
