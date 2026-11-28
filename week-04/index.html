@@ -3,39 +3,44 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>내 게임 · 닌자 개구리</title>
+<title>내 게임 · 우주 카트 레이스 3D</title>
 <style>
-  html, body { margin: 0; height: 100%; background: #1b1b2b; color: #eee; font-family: sans-serif; }
+  html, body { margin: 0; height: 100%; background: #0d0b1a; color: #eee; font-family: sans-serif; }
   body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
-  canvas { image-rendering: pixelated; border: 2px solid #444; max-width: 96vw; }
-  p { margin: 0; font-size: 14px; color: #bbb; }
+  canvas { image-rendering: pixelated; border: 2px solid #333; max-width: 96vw; }
+  p { margin: 0; font-size: 14px; color: #aaa; }
 </style>
 </head>
 <body>
 <canvas id="game" width="960" height="540"></canvas>
-<p>← → 이동 · Space/↑ 점프(공중에서 한 번 더 = 2단 점프) · 벽에 붙어서 점프 = 벽 점프 · M 음악 켜기/끄기</p>
+<p>↑ 가속 · ↓ 브레이크/후진 · ← → 핸들 · Shift + ← → 드리프트 · Space 출발/다시 하기/부스트 쓰기 · M 음악 켜기/끄기</p>
 
 <script>
 // ===== 1. 에셋 불러오기 =====
-// index.html 을 두 번 눌러 열어도 되도록 drop.json 대신 프레임 정보를 여기에 적어 둠
+// index.html 을 두 번 눌러 열어도 되도록 drop.json 대신 정보를 여기에 적어 둠
 const IMG = 'assets/images/';
 const SND = 'assets/sounds/';
 
-// 가로 한 줄 스프라이트 시트: 파일, 프레임 수, 프레임 너비·높이, 초당 프레임, 반복 여부
-const SPRITES = {
-  idle:         { file: 'ninja-frog_idle.png',        frames: 11, fw: 32, fh: 32, fps: 20, loop: true  },
-  run:          { file: 'ninja-frog_run.png',         frames: 12, fw: 32, fh: 32, fps: 20, loop: true  },
-  jump:         { file: 'ninja-frog_jump.png',        frames: 1,  fw: 32, fh: 32, fps: 20, loop: true  },
-  doubleJump:   { file: 'ninja-frog_double-jump.png', frames: 6,  fw: 32, fh: 32, fps: 20, loop: true  },
-  fall:         { file: 'ninja-frog_fall.png',        frames: 1,  fw: 32, fh: 32, fps: 10, loop: true  },
-  wallJump:     { file: 'ninja-frog_wall-jump.png',   frames: 5,  fw: 32, fh: 32, fps: 20, loop: true  },
-  hit:          { file: 'ninja-frog_hit.png',         frames: 7,  fw: 32, fh: 32, fps: 20, loop: false },
-  strawberry:   { file: 'strawberry_spin.png',        frames: 17, fw: 13, fh: 16, fps: 12, loop: true  },
+// 빨간 꼬마 마법사: 26×24 프레임이 가로 한 줄로 이어진 시트, 방향마다 한 장씩
+const MAGE = { fw: 26, fh: 24 };
+const ACTIONS = {          // 프레임 수, 초당 프레임, 반복 여부
+  walk:   { frames: 4, fps: 10, loop: true  },
+  attack: { frames: 4, fps: 14, loop: false },
+  shoot:  { frames: 4, fps: 14, loop: false },
+  death:  { frames: 3, fps: 10, loop: false },
+  strike: { frames: 3, fps: 10, loop: false },
+  throw:  { frames: 4, fps: 10, loop: false },
 };
-const PICTURES = {
-  terrain:    'terrain-tileset.png',        // 352×176, 타일 한 칸 16×16
-  background: 'blue-pattern-background.png' // 64×64, 바둑판처럼 깔아서 씀
-};
+const DIRS = ['down', 'right', 'left', 'up'];
+
+// 별빛 우주 배경: 뒤 레이어일수록 천천히 움직임 (speed)
+const LAYERS = [
+  { name: 'bgBack',    file: 'starry-space_parallax-space-backgound.png',   speed: 0.05, tile: true },
+  { name: 'bgStars',   file: 'starry-space_parallax-space-stars.png',       speed: 0.15, tile: true },
+  { name: 'bgFar',     file: 'starry-space_parallax-space-far-planets.png', speed: 0.3,  tile: true },
+  { name: 'bgRing',    file: 'starry-space_parallax-space-ring-planet.png', speed: 0.5,  tile: false, x: 230, y: 20,  period: 520 },
+  { name: 'bgBig',     file: 'starry-space_parallax-space-big-planet.png',  speed: 0.7,  tile: false, x: 40,  y: 80,  period: 640 },
+];
 const images = {};
 
 function loadImage(name, file) {
@@ -47,204 +52,645 @@ function loadImage(name, file) {
   });
 }
 
-// 소리
-const sounds = {
-  jump: new Audio(SND + 'jump.wav'),
-  coin: new Audio(SND + 'coin.wav'),
-  bgm:  new Audio(SND + 'stage-1.ogg'),
-};
-sounds.bgm.loop = true;   // 배경음악은 끊김 없이 반복
-sounds.bgm.volume = 0.4;
-
-function playSound(name) {
-  const s = sounds[name].cloneNode(); // 겹쳐서 울려도 되도록 복사해서 재생
-  s.volume = 0.6;
-  s.play().catch(() => {});
-}
-
 function loadAll() {
   const jobs = [];
-  for (const name in SPRITES) jobs.push(loadImage(name, SPRITES[name].file));
-  for (const name in PICTURES) jobs.push(loadImage(name, PICTURES[name]));
+  for (const act in ACTIONS) for (const dir of DIRS)
+    jobs.push(loadImage(act + '_' + dir, 'mage-red_' + act + '_' + dir + '.png'));
+  for (const L of LAYERS) jobs.push(loadImage(L.name, L.file));
   return Promise.all(jobs);
+}
+
+// 소리
+const sounds = {
+  engine: new Audio(SND + 'car-acceleration-mouth.wav'), // 4.3초 엔진 소리
+  bgm:    new Audio(SND + 'le-grand-chase.mp3'),         // 배경음악
+};
+sounds.bgm.loop = true;
+sounds.bgm.volume = 0.35;
+sounds.engine.volume = 0.7;
+
+function playEngine() {
+  sounds.engine.currentTime = 0;
+  sounds.engine.play().catch(() => {});
 }
 
 // ===== 2. 화면 설정 =====
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-const SCALE = 3;                       // 픽셀 한 칸을 3배로 키워서 그림
-const W = canvas.width / SCALE;        // 320
-const H = canvas.height / SCALE;       // 180
-const T = 16;                          // 타일 한 칸 크기
+const SCALE = 3;                    // 픽셀 한 칸을 3배로 키워서 그림
+const W = canvas.width / SCALE;     // 320
+const H = canvas.height / SCALE;    // 180
+const TIME_LIMIT = 68;              // 1:08 이내 완주
+const LAPS = 2;                     // 몇 바퀴 돌아야 완주인지
+const CREDIT = '"Le Grand Chase" Kevin MacLeod (incompetech.com) Licensed under Creative Commons: By Attribution 4.0 License http://creativecommons.org/licenses/by/4.0/';
 
-// ===== 3. 맵 (# = 땅, . = 빈칸, s = 딸기) =====
-const MAP = [
-  '....................',
-  '....................',
-  '....................',
-  '..............s.....',
-  '.....s.......###....',
-  '....###.............',
-  '#...........s.......',
-  '#.........####......',
-  '#..s..............s#',
-  '#.................##',
-  '####################',
-  '####################',
+// ===== 3. 트랙 (가운데 선을 따라 점을 이어서 만든 한 바퀴) =====
+const TRACK_SCALE = 1.3;                           // 트랙 크기 (숫자를 키우면 트랙이 커짐)
+// 큰 트랙: 꼭짓점(CONTROL)만 정하면 그 사이를 부드러운 곡선으로 이어 줌 → 코너가 완만해짐
+// 출발 직선 → 왼쪽 위 큰 코너 → 위쪽 물결 구간 → 오른쪽 긴 내리막 직선 → 아래쪽 S자 → 결승
+const CONTROL = [
+  [300, 2300], [300, 1500], [300, 800], [550, 350], [1200, 300], [1700, 550],
+  [2000, 1100], [2500, 1250], [2900, 800], [3400, 400], [3900, 600], [3950, 1500],
+  [3800, 2400], [3200, 2650], [2400, 2300], [1700, 2600], [900, 2650], [450, 2600],
 ];
-const ROWS = MAP.length, COLS = MAP[0].length;
-const solid = (c, r) => c < 0 || c >= COLS || (r >= 0 && r < ROWS && MAP[r][c] === '#');
+const SAMPLES = 8;                                 // 꼭짓점 사이를 몇 조각으로 나눠 곡선을 만들지
+function smoothLoop(pts) {                         // Catmull-Rom 곡선
+  const out = [], n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p0 = pts[(i - 1 + n) % n], p1 = pts[i], p2 = pts[(i + 1) % n], p3 = pts[(i + 2) % n];
+    for (let k = 0; k < SAMPLES; k++) {
+      const t = k / SAMPLES, t2 = t * t, t3 = t2 * t;
+      out.push([0, 1].map(j => 0.5 * (2 * p1[j] + (-p0[j] + p2[j]) * t
+        + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * t2 + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * t3)));
+    }
+  }
+  return out;
+}
+const TRACK = smoothLoop(CONTROL).map(([x, y]) => [x * TRACK_SCALE, y * TRACK_SCALE]);
+const MAP_W = 4200 * TRACK_SCALE, MAP_H = 2900 * TRACK_SCALE;
+const ROAD = 104;                                  // 도로 폭
+const START = { x: 295 * TRACK_SCALE, y: 2100 * TRACK_SCALE, angle: -Math.PI / 2 };
+const FINISH_Y = 2000 * TRACK_SCALE;               // 출발/결승선 (첫 직선 위)
+const CHECKPOINTS_IDX = [4, 7, 10, 12, 14, 16].map(i => i * SAMPLES);   // 체크포인트가 있는 트랙 점 번호
+const CHECKPOINTS = CHECKPOINTS_IDX.map(i => ({ x: TRACK[i][0], y: TRACK[i][1] }));
 
-let berries = [];
-function resetBerries() {
-  berries = [];
-  MAP.forEach((row, r) => [...row].forEach((ch, c) => {
-    if (ch === 's') berries.push({ x: c * T + 1, y: r * T, taken: false });
-  }));
+function distToSegment(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+function onRoad(x, y) {
+  for (let i = 0; i < TRACK.length; i++) {
+    const a = TRACK[i], b = TRACK[(i + 1) % TRACK.length];
+    if (distToSegment(x, y, a[0], a[1], b[0], b[1]) < ROAD / 2) return true;
+  }
+  return false;
 }
 
-// 풀 덮인 땅 타일: 타일셋에서 (6,0)~(8,2) 3×3 칸
-function grassTile(c, r) {
-  const left = !solid(c - 1, r), right = !solid(c + 1, r), top = !solid(c, r - 1);
-  const tx = left ? 6 : right ? 8 : 7;
-  const ty = top ? 0 : 1;
-  return [tx, ty];
-}
+// ===== 4. 카트 =====
+// angle = 카트가 바라보는 방향, moveAngle = 실제로 미끄러져 가는 방향 (드리프트 때 둘이 달라짐)
+// ── 드리프트 조절 숫자 (여기만 바꾸면 드리프트 느낌이 바뀜) ──
+const DRIFT = {
+  minSpeed: 70,       // ① 진입: 이 속도보다 빠를 때만 Shift + 방향키로 드리프트 시작
+  slipInner: 45,      // ② 슬립 앵글(도): 코너 안쪽 키를 누를 때 차체와 가는 방향의 각도 차이
+  slipNeutral: 37,    //    방향키를 안 누를 때
+  slipOuter: 30,      //    코너 바깥쪽 키를 누를 때
+  slipResponse: 8,    //    차체가 그 각도까지 돌아가는 빠르기 (클수록 휙, 작을수록 스르륵)
+  turnRate: 1.7,      // ③ 조향 보정: 드리프트 중 기본 회전 빠르기 (라디안/초)
+  innerTurn: 1.3,     //    안쪽 키를 누르면 회전 빠르기 × 이 숫자 (안쪽으로 파고듦)
+  outerTurn: 0.6,     //    바깥쪽 키를 누르면 × 이 숫자 (넓게 돎)
+  turnResponse: 6,    //    회전 빠르기가 바뀌는 부드러움
+  keepSpeed: 0.88,    // ④ 속도 유지: 드리프트 중 진입 속도의 이 비율 밑으로는 안 떨어짐 (0.88 = 88%)
+  decel: 0.12,        //    드리프트 중 1초마다 줄어드는 속도 비율 (keepSpeed 까지만)
+};
+const toRad = d => d * Math.PI / 180;
+const kart = { x: 0, y: 0, angle: 0, moveAngle: 0, slip: 0, speed: 0, wheel: 0, drifting: false, driftDir: 0, driftTime: 0, entrySpeed: 0, driftTurn: 0, exitTime: 0 };
+let skids = [], smoke = [], sparks = [];   // 타이어 자국, 연기, 드리프트 불꽃
+// 부스트: 드리프트할수록 게이지가 차고, 다 차면 부스트 1개 (최대 2개까지 모아 둠)
+const GAUGE_TIME = 2;          // 드리프트 2초면 게이지가 가득
+const MAX_BOOSTS = 2;
+const BOOST_TIME = 2;          // 부스트가 지속되는 시간(초)
+let gauge = 0, boosts = 0, boostLeft = 0, gotBoostFlash = 0;
+let state = 'title';            // title → countdown → race → clear / timeover
+let lap = 1, lapFlash = 0;
+let stateTime = 0, raceTime = 0, nextCheck = 0, best = Number(localStorage.getItem('kartBest4')) || 0;
+let lastEngine = -10, musicOn = true;
 
-// ===== 4. 개구리 =====
-const START = { x: 24, y: 120 };
-const frog = { x: 0, y: 0, vx: 0, vy: 0, w: 20, h: 26, onGround: false, jumps: 0,
-               wall: 0, facing: 1, anim: 'idle', animTime: 0, hurt: false };
-let score = 0;
-
-function respawn() {
-  Object.assign(frog, { x: START.x, y: START.y, vx: 0, vy: 0, jumps: 0, hurt: false });
+function resetRace() {
+  Object.assign(kart, { x: START.x, y: START.y, angle: START.angle, moveAngle: START.angle, slip: 0, speed: 0, drifting: false });
+  skids = []; smoke = []; sparks = [];
+  if (tex32) tex32.set(texBase);                   // 땅에 남은 타이어 자국 지우기
+  gauge = 0; boosts = 0; boostLeft = 0; gotBoostFlash = 0;
+  raceTime = 0; nextCheck = 0; lap = 1; lapFlash = 0;
+  setState('countdown');
 }
+function setState(s) { state = s; stateTime = 0; }
 
 const keys = {};
-let musicOn = true, musicStarted = false;
 addEventListener('keydown', e => {
-  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'Space'].includes(e.code)) e.preventDefault();
-  if (!musicStarted && musicOn) { sounds.bgm.play().catch(() => {}); musicStarted = true; } // 브라우저는 키를 누른 뒤에야 소리를 허락함
-  if (e.code === 'KeyM') { musicOn = !musicOn; musicOn ? sounds.bgm.play() : sounds.bgm.pause(); }
-  if ((e.code === 'Space' || e.code === 'ArrowUp') && !keys[e.code]) tryJump();
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space', 'ShiftLeft', 'ShiftRight'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyM') { musicOn = !musicOn; musicOn ? sounds.bgm.play().catch(() => {}) : sounds.bgm.pause(); }
+  if (e.code === 'Space' && state === 'race' && !e.repeat && boosts > 0 && boostLeft <= 0) { // 부스트 쓰기
+    boosts--; boostLeft = BOOST_TIME; kart.speed = Math.max(kart.speed, 172); playEngine();
+  }
+  if (e.code === 'Space' && (state === 'title' || state === 'clear' || state === 'timeover')) {
+    if (musicOn) sounds.bgm.play().catch(() => {}); // 브라우저는 키를 누른 뒤에야 소리를 허락함
+    resetRace();
+  }
   keys[e.code] = true;
 });
 addEventListener('keyup', e => keys[e.code] = false);
 
-function tryJump() {
-  if (frog.hurt) return;
-  if (frog.onGround) { frog.vy = -280; frog.jumps = 1; }
-  else if (frog.wall) { frog.vy = -260; frog.vx = -frog.wall * 160; frog.jumps = 1; } // 벽 점프
-  else if (frog.jumps < 2) { frog.vy = -250; frog.jumps = 2; setAnim('doubleJump'); }  // 2단 점프
-  else return;
-  playSound('jump');
-}
-
-function setAnim(name) {
-  if (frog.anim !== name) { frog.anim = name; frog.animTime = 0; }
-}
-
-// 네모끼리 땅과 부딪히는지 검사하면서 움직이기
-function moveFrog(dx, dy) {
-  frog.x += dx;
-  if (hitsWall()) { frog.x -= dx; frog.vx = 0; }
-  frog.y += dy;
-  frog.onGround = false;
-  if (hitsWall()) {
-    frog.y -= dy;
-    if (dy > 0) { frog.onGround = true; frog.jumps = 0; }
-    frog.vy = 0;
-  }
-}
-function hitsWall() {
-  const c0 = Math.floor(frog.x / T), c1 = Math.floor((frog.x + frog.w - 1) / T);
-  const r0 = Math.floor(frog.y / T), r1 = Math.floor((frog.y + frog.h - 1) / T);
-  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) if (solid(c, r)) return true;
-  return false;
-}
-
 // ===== 5. 매 프레임 계산 =====
 function update(dt) {
-  frog.animTime += dt;
+  stateTime += dt;
+  for (const k of skids) k.life -= dt;
+  skids = skids.filter(k => k.life > 0).slice(-600);
+  for (const p of smoke) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; }
+  smoke = smoke.filter(p => p.life > 0);
+  for (const p of sparks) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.92; p.vy *= 0.92; }
+  sparks = sparks.filter(p => p.life > 0);
 
-  if (frog.hurt) { // 피격 애니메이션이 한 번 다 돌면 처음 자리로
-    if (frog.animTime > SPRITES.hit.frames / SPRITES.hit.fps) respawn();
-    return;
+  if (state === 'countdown' && stateTime >= 3) { setState('race'); playEngine(); lastEngine = 0; }
+  if (state !== 'race') { kart.speed *= 0.9; return; }
+
+  raceTime += dt;
+  if (raceTime >= TIME_LIMIT) { raceTime = TIME_LIMIT; setState('timeover'); return; }
+
+  const road = onRoad(kart.x, kart.y);
+  if (boostLeft > 0) boostLeft -= dt;
+  if (gotBoostFlash > 0) gotBoostFlash -= dt;
+  if (lapFlash > 0) lapFlash -= dt;
+  let maxSpeed = road ? 150 : 55;                // 도로 밖(우주 먼지)에서는 느려짐
+  if (boostLeft > 0) { maxSpeed = road ? 195 : 78; kart.speed += 200 * dt; } // 부스트 중엔 더 빨리
+  if (keys.ArrowUp) {
+    if (kart.speed < 30 && raceTime - lastEngine > 2) { playEngine(); lastEngine = raceTime; }
+    kart.speed += 240 * dt;                      // 출발이 가볍게 (최고 속도는 그대로)
+  } else if (keys.ArrowDown) {
+    kart.speed -= (kart.speed > 0 ? 300 : 120) * dt;
+  } else {
+    kart.speed -= Math.sign(kart.speed) * Math.min(Math.abs(kart.speed), 90 * dt);
+  }
+  if (kart.speed > maxSpeed) kart.speed = Math.max(maxSpeed, kart.speed - 300 * dt);
+  if (kart.speed < -60) kart.speed = -60;
+
+  const steer = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
+  const shift = keys.ShiftLeft || keys.ShiftRight;
+
+  // ① 진입: Shift + 방향키, minSpeed 보다 빠를 때만
+  if (!kart.drifting && shift && steer && kart.speed > DRIFT.minSpeed) {
+    kart.drifting = true; kart.driftDir = steer; kart.driftTime = 0;
+    kart.entrySpeed = kart.speed;                  // 진입 속도 기억 (④ 속도 유지에 씀)
+    kart.driftTurn = 0;                            // 회전은 0 에서부터 부드럽게 커짐
+  }
+  // ⑤ 탈출: Shift 를 떼거나 너무 느려지면 끝
+  if (kart.drifting && (!shift || kart.speed < 45)) {
+    kart.drifting = false;
+    kart.exitTime = 0.35;                          // 탈출 직후 잠깐은 부드럽게 정렬 (반동 줄이기)
   }
 
-  const dir = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
-  if (dir) frog.facing = dir;
-  frog.vx += (dir * 130 - frog.vx) * Math.min(1, dt * 12);
+  let turn = 0, grip = 14;
+  const oldAngle = kart.angle;
+  if (kart.drifting) {
+    kart.driftTime += dt;
+    if (boosts < MAX_BOOSTS) {                     // 드리프트하는 동안 부스트 게이지가 참
+      gauge += dt / GAUGE_TIME;
+      if (gauge >= 1) { gauge = 0; boosts++; gotBoostFlash = 1; }
+    }
+    const inner = steer === kart.driftDir, outer = steer === -kart.driftDir;
 
-  // 벽에 붙어 있는지 (공중에서 벽 쪽으로 누르고 있을 때)
-  frog.wall = 0;
-  if (!frog.onGround && dir) {
-    frog.x += dir; if (hitsWall()) frog.wall = dir; frog.x -= dir;
+    // ③ 조향 보정: 안쪽 키 = 빨리 돌아 파고듦 / 바깥쪽 키 = 천천히 넓게
+    const turnTarget = kart.driftDir * DRIFT.turnRate * (inner ? DRIFT.innerTurn : outer ? DRIFT.outerTurn : 1);
+    kart.driftTurn += (turnTarget - kart.driftTurn) * Math.min(1, DRIFT.turnResponse * dt);
+    kart.moveAngle += kart.driftTurn * dt;         // 실제로 가는 방향이 부드러운 원을 그리며 돎
+
+    // ② 슬립 앵글 유지: 차체는 가는 방향보다 30~45도 안쪽을 보고 미끄러짐
+    const slipTarget = kart.driftDir * toRad(inner ? DRIFT.slipInner : outer ? DRIFT.slipOuter : DRIFT.slipNeutral);
+    kart.angle += kart.driftTurn * dt;             // 가는 방향이 도는 만큼 차체도 같이 돌고,
+    const want = kart.moveAngle + slipTarget;      // 남은 각도 차이는 부드럽게 맞춤
+    kart.angle += Math.atan2(Math.sin(want - kart.angle), Math.cos(want - kart.angle)) * Math.min(1, DRIFT.slipResponse * dt);
+
+    // ④ 속도 유지: 브레이크처럼 확 줄지 않고 진입 속도의 88% 근처에서 버팀
+    const floor = Math.min(kart.entrySpeed * DRIFT.keepSpeed, maxSpeed);
+    if (kart.speed > floor) kart.speed = Math.max(floor, kart.speed - kart.speed * DRIFT.decel * dt);
+    else if (!keys.ArrowDown) kart.speed = floor;  // 가속키를 안 눌러도 floor 밑으로는 안 떨어짐 (↓ 브레이크는 예외)
+
+    // 차체가 돌 땐 앞바퀴를 기준으로 → 뒤가 바깥으로 꺾여 나가는 모습
+    kart.x += (Math.cos(oldAngle) - Math.cos(kart.angle)) * 10;
+    kart.y += (Math.sin(oldAngle) - Math.sin(kart.angle)) * 10;
+  } else {
+    // 빠를수록 핸들이 둔해짐 (느릴 때 3.2 → 최고 속도에서 1.9)
+    const fast = Math.min(1, Math.max(0, kart.speed) / 150);
+    turn = steer * (3.2 - 1.3 * fast) * Math.min(1, Math.abs(kart.speed) / 40) * Math.sign(kart.speed || 1);
+    kart.angle += turn * dt;
+    // 평소 핸들: 뒷바퀴 축은 그 자리에 두고 앞쪽이 돌아 들어감 (뒷바퀴가 앞바퀴를 따라감)
+    kart.x += (Math.cos(kart.angle) - Math.cos(oldAngle)) * 10;
+    kart.y += (Math.sin(kart.angle) - Math.sin(oldAngle)) * 10;
+    // 가는 방향과 차체 방향이 서로 가운데쯤에서 만나며 맞춰짐
+    // (드리프트 끝난 직후엔 조금 더 천천히 → 차가 휙 꺾이는 반동이 없음)
+    if (kart.exitTime > 0) { kart.exitTime -= dt; grip = 7; }
+    const lag = Math.atan2(Math.sin(kart.angle - kart.moveAngle), Math.cos(kart.angle - kart.moveAngle));
+    const fix = lag * Math.min(1, grip * dt);
+    kart.moveAngle += fix * 0.55;                  // 가는 방향은 차체 쪽으로
+    kart.angle -= fix * 0.45;                      // 차체도 가는 방향 쪽으로 살짝 돌아옴
   }
-  frog.vy += 800 * dt;
-  if (frog.wall && frog.vy > 60) frog.vy = 60; // 벽에서는 천천히 미끄러짐
-  if (frog.vy > 400) frog.vy = 400;
+  kart.slip = Math.atan2(Math.sin(kart.angle - kart.moveAngle), Math.cos(kart.angle - kart.moveAngle));
 
-  moveFrog(frog.vx * dt, frog.vy * dt);
+  // 앞바퀴가 꺾인 모양 (드리프트 땐 반대로 살짝 꺾어서 버티는 모습)
+  const wheelTarget = kart.drifting ? -kart.driftDir * 0.3 : steer * 0.45;
+  kart.steerVis = (kart.steerVis || 0) + (wheelTarget - (kart.steerVis || 0)) * Math.min(1, 15 * dt);
 
-  // 화면 아래로 떨어지면 피격
-  if (frog.y > H + 20) { frog.hurt = true; frog.y = H - 40; setAnim('hit'); return; }
+  kart.x += Math.cos(kart.moveAngle) * kart.speed * dt;
+  kart.y += Math.sin(kart.moveAngle) * kart.speed * dt;
 
-  // 딸기 먹기
-  for (const b of berries) {
-    if (!b.taken && frog.x < b.x + 13 && frog.x + frog.w > b.x && frog.y < b.y + 16 && frog.y + frog.h > b.y) {
-      b.taken = true; score++; playSound('coin');
+  // 드리프트 자국과 연기
+  if (kart.drifting) {
+    const bx = -Math.cos(kart.angle) * 9, by = -Math.sin(kart.angle) * 9;   // 뒷바퀴 쪽
+    const sx = -Math.sin(kart.angle) * 8, sy = Math.cos(kart.angle) * 8;    // 양옆
+    skids.push({ x: kart.x + bx + sx, y: kart.y + by + sy, life: 3 }, { x: kart.x + bx - sx, y: kart.y + by - sy, life: 3 });
+    // 불꽃: 양쪽 뒷바퀴에서 바깥쪽·뒤쪽으로 튐
+    for (const side of [1, -1]) for (let n = 0; n < 2; n++) {
+      const out = 60 + Math.random() * 90, back = 30 + Math.random() * 60;
+      sparks.push({
+        x: kart.x + bx + sx * side, y: kart.y + by + sy * side,
+        vx: (sx / 8) * side * out - Math.cos(kart.angle) * back + (Math.random() - 0.5) * 40,
+        vy: (sy / 8) * side * out - Math.sin(kart.angle) * back + (Math.random() - 0.5) * 40,
+        life: 0.2 + Math.random() * 0.25,
+        color: ['#fff6a0', '#ffd23c', '#ff9a1a', '#ff5a1a'][Math.floor(Math.random() * 4)],
+      });
+    }
+    if (Math.random() < 0.6) smoke.push({ x: kart.x + bx, y: kart.y + by, vx: (Math.random() - 0.5) * 20, vy: (Math.random() - 0.5) * 20, life: 0.5 });
+  }
+  kart.wheel += Math.abs(kart.speed) / 150 * dt;
+
+  // 체크포인트를 순서대로 지나야 함
+  if (nextCheck < CHECKPOINTS.length) {
+    const c = CHECKPOINTS[nextCheck];
+    if (Math.hypot(kart.x - c.x, kart.y - c.y) < ROAD) nextCheck++;
+  } else if (Math.abs(kart.x - START.x) < ROAD / 2 && kart.y < FINISH_Y && kart.y > FINISH_Y - 20) {
+    if (lap < LAPS) { lap++; nextCheck = 0; lapFlash = 1.5; return; }   // 다음 바퀴로
+    setState('clear');
+    if (!best || raceTime < best) { best = raceTime; localStorage.setItem('kartBest4', best); }
+  }
+}
+
+// ===== 6. 그리기 (3D: 카트 뒤를 따라가는 카메라) =====
+// 땅은 위에서 본 트랙 그림을 한 장 만들어 두고, 화면의 줄마다 원근에 맞춰 늘려 그림 (옛날 레이싱 게임 "모드 7" 방식)
+const lo = document.createElement('canvas'); lo.width = W; lo.height = H;   // 320×180 에 그린 뒤 3배로 키움
+const g = lo.getContext('2d');
+const HORIZON = 62;            // 하늘과 땅이 만나는 높이
+const FOCAL = 170;             // 카메라 렌즈 (클수록 멀리 좁게 보임)
+const CAM_DIST = 62;           // 카메라가 카트 뒤로 떨어진 거리
+const CAM_HEIGHT = 26;         // 카메라 높이
+const CAM_FOLLOW = 6;          // 카메라가 카트 방향을 따라 도는 빠르기
+const TEX_S = 0.5;             // 땅 그림 해상도 (월드 1칸당 0.5픽셀)
+const cam = { x: 0, y: 0, angle: 0, focal: FOCAL };
+
+const groundCanvas = document.createElement('canvas');
+groundCanvas.width = W; groundCanvas.height = H - HORIZON;
+const groundCtx = groundCanvas.getContext('2d');
+const ground = groundCtx.createImageData(W, H - HORIZON);
+const ground32 = new Uint32Array(ground.data.buffer);
+let texW = 0, texH = 0, tex32 = null, texBase = null;
+const rgba32 = (r, gg, b) => ((255 << 24) | (b << 16) | (gg << 8) | r) >>> 0;
+const VOID = rgba32(10, 6, 18);
+const SKID = rgba32(28, 20, 36);
+
+function trackPath(c) {
+  c.beginPath();
+  TRACK.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y));
+  c.closePath();
+}
+
+// 위에서 본 땅 그림 만들기 (게임 시작할 때 한 번)
+function buildGroundTexture() {
+  texW = Math.ceil(MAP_W * TEX_S); texH = Math.ceil(MAP_H * TEX_S);
+  const c = document.createElement('canvas'); c.width = texW; c.height = texH;
+  const t = c.getContext('2d');
+  t.fillStyle = '#1a1226'; t.fillRect(0, 0, texW, texH);                 // 우주 먼지 바닥
+  const dots = ['#24183a', '#120c1c', '#33244a', '#5a3f7a'];
+  for (let i = 0; i < texW * texH / 40; i++) {
+    t.fillStyle = dots[(Math.random() * dots.length) | 0];
+    t.fillRect((Math.random() * texW) | 0, (Math.random() * texH) | 0, 1, 1);
+  }
+  t.strokeStyle = 'rgba(140,100,200,0.18)'; t.lineWidth = 1;          // 희미한 바둑판 (속도감)
+  for (let x = 0; x < texW; x += 40) { t.beginPath(); t.moveTo(x + 0.5, 0); t.lineTo(x + 0.5, texH); t.stroke(); }
+  for (let y = 0; y < texH; y += 40) { t.beginPath(); t.moveTo(0, y + 0.5); t.lineTo(texW, y + 0.5); t.stroke(); }
+
+  t.scale(TEX_S, TEX_S);
+  t.lineJoin = 'round'; t.lineCap = 'round';
+  trackPath(t); t.strokeStyle = '#eee'; t.lineWidth = ROAD + 12; t.stroke();          // 가장자리 흰색
+  trackPath(t); t.strokeStyle = '#d33'; t.setLineDash([16, 16]); t.stroke();          // 빨간 줄무늬
+  t.setLineDash([]);
+  trackPath(t); t.strokeStyle = '#4a4560'; t.lineWidth = ROAD; t.stroke();            // 도로
+  trackPath(t); t.strokeStyle = 'rgba(255,255,255,0.45)'; t.lineWidth = 3; t.setLineDash([16, 20]); t.stroke(); // 가운데 점선
+  t.setLineDash([]);
+  const s = 8, left = START.x - ROAD / 2;                                              // 출발/결승선 체크무늬
+  for (let i = 0; i < ROAD / s; i++) for (let j = 0; j < 3; j++) {
+    t.fillStyle = (i + j) % 2 ? '#111' : '#fff';
+    t.fillRect(left + i * s, FINISH_Y - 24 + j * s, s, s);
+  }
+  tex32 = new Uint32Array(t.getImageData(0, 0, texW, texH).data.buffer);
+  texBase = tex32.slice();                                                             // 다시 하기 때 타이어 자국 지우는 용
+}
+
+function updateCamera(dt) {
+  // 드리프트 중엔 카메라가 차체보다 "가는 방향"을 더 따라가서 차가 비스듬히 미끄러지는 게 보임
+  const target = kart.moveAngle + kart.slip * 0.35;
+  if (state === 'title' || state === 'countdown') cam.angle = target;
+  else cam.angle += Math.atan2(Math.sin(target - cam.angle), Math.cos(target - cam.angle)) * Math.min(1, CAM_FOLLOW * dt);
+  cam.x = kart.x - Math.cos(cam.angle) * CAM_DIST;
+  cam.y = kart.y - Math.sin(cam.angle) * CAM_DIST;
+  cam.focal += ((boostLeft > 0 ? FOCAL - 30 : FOCAL) - cam.focal) * Math.min(1, 4 * dt); // 부스트 땐 화면이 넓어져 빨라 보임
+}
+
+// 월드 좌표(x, y, 높이) → 화면 좌표
+function project(wx, wy, h) {
+  const dx = wx - cam.x, dy = wy - cam.y;
+  const ca = Math.cos(cam.angle), sa = Math.sin(cam.angle);
+  const depth = dx * ca + dy * sa;          // 앞으로 얼마나 먼지
+  const lat = -dx * sa + dy * ca;           // 오른쪽으로 얼마나 떨어졌는지
+  if (depth < 4) return null;
+  const k = cam.focal / depth;
+  return { x: W / 2 + lat * k, y: HORIZON + (CAM_HEIGHT - h) * k, k, depth };
+}
+
+function drawSky() {
+  g.fillStyle = '#0b0716'; g.fillRect(0, 0, W, HORIZON);
+  for (const L of LAYERS) {
+    const img = images[L.name];
+    const spin = cam.angle * 320 * (0.3 + L.speed);      // 카트가 돌면 하늘이 옆으로 흐름 (가까운 레이어일수록 많이)
+    if (L.tile) {
+      const ox = -((spin % img.width) + img.width) % img.width;
+      for (let x = ox; x < W; x += img.width) g.drawImage(img, Math.floor(x), HORIZON - 120);
+    } else {
+      const period = 700;
+      const px = (((L.x - spin) % period) + period) % period - img.width;
+      g.drawImage(img, Math.floor(px), L.name === 'bgBig' ? HORIZON - 62 : HORIZON - 100);
     }
   }
-  if (berries.every(b => b.taken)) resetBerries();
-
-  // 어떤 애니메이션을 보여줄지
-  if (frog.onGround) setAnim(Math.abs(frog.vx) > 20 ? 'run' : 'idle');
-  else if (frog.wall) setAnim('wallJump');
-  else if (frog.anim === 'doubleJump' && frog.animTime < SPRITES.doubleJump.frames / SPRITES.doubleJump.fps) {}
-  else setAnim(frog.vy < 0 ? 'jump' : 'fall');
 }
 
-// ===== 6. 그리기 =====
-function drawSprite(name, time, x, y, flip) {
-  const s = SPRITES[name];
-  let f = Math.floor(time * s.fps);
-  f = s.loop ? f % s.frames : Math.min(f, s.frames - 1);
-  ctx.save();
-  if (flip) { ctx.translate(x + s.fw, y); ctx.scale(-1, 1); x = 0; y = 0; }
-  ctx.drawImage(images[name], f * s.fw, 0, s.fw, s.fh, Math.round(x), Math.round(y), s.fw, s.fh);
-  ctx.restore();
-}
-
-let bgScroll = 0, clock = 0;
-function draw(dt) {
-  clock += dt;
-  ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
-  ctx.imageSmoothingEnabled = false; // 픽셀 아트가 흐려지지 않게 (최근접 필터)
-
-  // 배경: 64×64 무늬를 깔고 천천히 아래로 흘려 보냄
-  bgScroll = (bgScroll + dt * 15) % 64;
-  for (let y = -64; y < H; y += 64) for (let x = 0; x < W; x += 64)
-    ctx.drawImage(images.background, x, Math.floor(y + bgScroll));
-
-  // 땅
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
-    if (MAP[r][c] !== '#') continue;
-    const [tx, ty] = grassTile(c, r);
-    ctx.drawImage(images.terrain, tx * T, ty * T, T, T, c * T, r * T, T, T);
+function drawGround() {
+  const ca = Math.cos(cam.angle), sa = Math.sin(cam.angle);
+  const rows = H - HORIZON;
+  for (let r = 0; r < rows; r++) {
+    const z = CAM_HEIGHT * cam.focal / (r + 0.5);         // 이 줄이 보여 주는 거리
+    const step = z / cam.focal;                           // 화면 1칸 = 월드 몇 칸
+    let wx = (cam.x + ca * z + sa * step * W / 2) * TEX_S;
+    let wy = (cam.y + sa * z - ca * step * W / 2) * TEX_S;
+    const dx = -sa * step * TEX_S, dy = ca * step * TEX_S;
+    let o = r * W;
+    for (let x = 0; x < W; x++) {
+      const tx = wx | 0, ty = wy | 0;
+      ground32[o++] = (wx >= 0 && wy >= 0 && tx < texW && ty < texH) ? tex32[ty * texW + tx] : VOID;
+      wx += dx; wy += dy;
+    }
   }
+  groundCtx.putImageData(ground, 0, 0);
+  g.drawImage(groundCanvas, 0, HORIZON);
+  const fog = g.createLinearGradient(0, HORIZON, 0, HORIZON + 34);   // 멀리는 안개처럼 흐리게
+  fog.addColorStop(0, 'rgba(36,18,56,0.95)'); fog.addColorStop(1, 'rgba(36,18,56,0)');
+  g.fillStyle = fog; g.fillRect(0, HORIZON, W, 34);
+}
 
-  // 딸기
-  for (const b of berries) if (!b.taken) drawSprite('strawberry', clock, b.x, b.y, false);
+// 타이어 자국은 땅 그림에 직접 칠함
+function paintSkids() {
+  for (const k of skids) {
+    if (k.painted) continue;
+    k.painted = true;
+    const tx = (k.x * TEX_S) | 0, ty = (k.y * TEX_S) | 0;
+    for (let a = 0; a < 2; a++) for (let b = 0; b < 2; b++)
+      if (tx + a >= 0 && ty + b >= 0 && tx + a < texW && ty + b < texH) tex32[(ty + b) * texW + tx + a] = SKID;
+  }
+}
 
-  // 개구리 (32×32 그림 안에서 몸통 네모에 맞춰 위치 조정)
-  drawSprite(frog.anim, frog.animTime, frog.x - 6, frog.y - 6, frog.facing < 0);
+// ── 카트: 상자 몇 개를 3D 로 그림 (x = 앞뒤, y = 좌우, z = 높이) ──
+const KART_BOXES = [
+  { x: [-12, -5], y: [-12, -8], z: [0, 6], color: '#1a1a1a' },               // 뒷바퀴
+  { x: [-12, -5], y: [8, 12],   z: [0, 6], color: '#1a1a1a' },
+  { x: [5, 11],   y: [-11, -8], z: [0, 5], color: '#1a1a1a', steer: true },  // 앞바퀴 (핸들 따라 꺾임)
+  { x: [5, 11],   y: [8, 11],   z: [0, 5], color: '#1a1a1a', steer: true },
+  { x: [-13, 13], y: [-8, 8],   z: [2, 7], color: '#e8b010' },               // 몸통
+  { x: [9, 15],   y: [-6, 6],   z: [2, 6], color: '#f6d050' },               // 앞코
+  { x: [-15, -12], y: [-9, 9],  z: [3, 6.5], color: '#c03020' },             // 뒤 범퍼 (운전사가 가려지지 않게 낮게)
+  { x: [-9, 3],   y: [-6, 6],   z: [7, 8], color: '#3a2a24' },               // 운전석
+];
+function shade(hex, f) {
+  const n = parseInt(hex.slice(1), 16);
+  const c = v => Math.min(255, Math.round(v * f));
+  return 'rgb(' + c(n >> 16) + ',' + c((n >> 8) & 255) + ',' + c(n & 255) + ')';
+}
 
-  // 점수
-  ctx.fillStyle = '#fff';
-  ctx.font = '10px sans-serif';
-  ctx.fillText('딸기 ' + score, 6, 13);
+function drawKart3D(bump) {
+  const ca = Math.cos(kart.angle), sa = Math.sin(kart.angle);
+  const faces = [];
+  for (const b of KART_BOXES) {
+    const cx = (b.x[0] + b.x[1]) / 2, cy = (b.y[0] + b.y[1]) / 2;
+    const st = b.steer ? (kart.steerVis || 0) : 0;
+    const pts = [];
+    for (const lx of b.x) for (const lz of b.z) for (const ly of b.y) {
+      // 앞바퀴는 자기 가운데를 기준으로 꺾음
+      let px = lx, py = ly;
+      if (st) { const ox = lx - cx, oy = ly - cy; px = cx + ox * Math.cos(st) - oy * Math.sin(st); py = cy + ox * Math.sin(st) + oy * Math.cos(st); }
+      const p = project(kart.x + px * ca - py * sa, kart.y + px * sa + py * ca, lz + bump);
+      if (!p) return;
+      pts.push(p);
+    }
+    // 꼭짓점 순서: (x0,z0,y0)(x0,z0,y1)(x0,z1,y0)(x0,z1,y1)(x1,z0,y0)(x1,z0,y1)(x1,z1,y0)(x1,z1,y1)
+    const quads = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5], [2, 3, 7, 6]];
+    const light = [0.62, 0.62, 0.8, 0.8, 1.12];   // 뒤·앞 / 옆 / 위 밝기
+    quads.forEach((q, i) => {
+      const poly = q.map(j => pts[j]);
+      faces.push({ poly, depth: poly.reduce((s, p) => s + p.depth, 0) / 4, color: shade(b.color, light[i]) });
+    });
+  }
+  faces.sort((a, b) => b.depth - a.depth);       // 먼 면부터 그림
+  for (const f of faces) {
+    g.fillStyle = f.color;
+    g.beginPath(); f.poly.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)); g.closePath(); g.fill();
+  }
+}
+
+function drawDriver(bump) {
+  const seatX = kart.x - Math.cos(kart.angle) * 3, seatY = kart.y - Math.sin(kart.angle) * 3;
+  const p = project(seatX, seatY, 7.5 + bump);
+  if (!p) return;
+  const steer = state === 'race' ? (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0) : 0;
+  const leanTarget = kart.drifting ? kart.driftDir * 1.4 : steer;
+  kart.lean = (kart.lean || 0) + (leanTarget - (kart.lean || 0)) * 0.2;
+
+  // 카메라에서 본 차의 방향에 따라 뒷모습 / 옆모습
+  const rel = Math.atan2(Math.sin(kart.angle - cam.angle), Math.cos(kart.angle - cam.angle));
+  let act = 'walk', dir = rel > 0.55 ? 'right' : rel < -0.55 ? 'left' : 'up';
+  if (state === 'timeover') { act = 'death'; dir = 'down'; }
+  else if (state === 'clear') { act = 'throw'; dir = 'down'; }
+  const a = ACTIONS[act];
+  const f = act === 'walk' ? 0 : Math.min(Math.floor(stateTime * a.fps), a.frames - 1);
+  const cropH = act === 'walk' ? 15 : MAGE.fh;
+  const s = p.k * 0.62;                                     // 그림 1픽셀 = 월드 0.62칸
+  g.save();
+  g.translate(Math.round(p.x), Math.round(p.y));
+  g.rotate(kart.lean * 0.12);
+  g.drawImage(images[act + '_' + dir], f * MAGE.fw, 0, MAGE.fw, cropH,
+              -MAGE.fw * s / 2, -cropH * s + 2 * s, MAGE.fw * s, cropH * s);
+  g.restore();
+}
+
+function drawBoostFlame() {
+  if (boostLeft <= 0) return;
+  const ca = Math.cos(kart.angle), sa = Math.sin(kart.angle);
+  const p = project(kart.x - ca * 17, kart.y - sa * 17, 6);
+  if (!p) return;
+  const len = (5 + Math.random() * 5) * p.k * 0.8;
+  g.fillStyle = '#ff7a1a'; g.fillRect(p.x - len / 2, p.y - len / 2, len, len);
+  g.fillStyle = '#ffe14a'; g.fillRect(p.x - len / 4, p.y - len / 4, len / 2, len / 2);
+}
+
+function drawParticles() {
+  for (const p of smoke) {
+    const q = project(p.x, p.y, 3 + (0.5 - p.life) * 10);
+    if (!q) continue;
+    const r = Math.max(1, (2 + (0.5 - p.life) * 10) * q.k * 0.6);
+    g.fillStyle = 'rgba(230,230,240,' + p.life * 1.2 + ')';
+    g.fillRect(q.x - r / 2, q.y - r / 2, r, r);
+  }
+  for (const p of sparks) {
+    const q = project(p.x, p.y, 2 + p.life * 8);
+    if (!q) continue;
+    const r = Math.max(1, 1.4 * q.k * 0.6);
+    g.globalAlpha = Math.min(1, p.life * 4);
+    g.fillStyle = p.color; g.fillRect(q.x - r / 2, q.y - r / 2, r, r);
+  }
+  g.globalAlpha = 1;
+}
+
+// 문(기둥 두 개 + 위쪽 띠): 체크포인트와 결승선
+function gate(cx, cy, nx, ny, colorA, colorB, alpha) {
+  const half = ROAD / 2 + 6, top = 34;
+  const L0 = project(cx + nx * half, cy + ny * half, 0), L1 = project(cx + nx * half, cy + ny * half, top);
+  const R0 = project(cx - nx * half, cy - ny * half, 0), R1 = project(cx - nx * half, cy - ny * half, top);
+  if (!L0 || !L1 || !R0 || !R1) return;
+  const pw = Math.max(1, 3 * L0.k), pw2 = Math.max(1, 3 * R0.k);
+  g.globalAlpha = alpha;
+  g.fillStyle = colorA;
+  g.fillRect(L1.x - pw / 2, L1.y, pw, L0.y - L1.y);
+  g.fillRect(R1.x - pw2 / 2, R1.y, pw2, R0.y - R1.y);
+  const n = 10;                                     // 위쪽 띠 (두 색 번갈아)
+  const th = Math.max(1, 5 * (L1.k + R1.k) / 2);
+  for (let i = 0; i < n; i++) {
+    const t0 = i / n, t1 = (i + 1) / n;
+    const x0 = L1.x + (R1.x - L1.x) * t0, y0 = L1.y + (R1.y - L1.y) * t0;
+    const x1 = L1.x + (R1.x - L1.x) * t1, y1 = L1.y + (R1.y - L1.y) * t1;
+    g.fillStyle = i % 2 ? colorB : colorA;
+    g.beginPath(); g.moveTo(x0, y0 - th); g.lineTo(x1, y1 - th); g.lineTo(x1, y1); g.lineTo(x0, y0); g.closePath(); g.fill();
+  }
+  g.globalAlpha = 1;
+}
+
+function depthOf(x, y) { const p = project(x, y, 0); return p ? p.depth : -1; }
+
+function drawWorld() {
+  const bump = state === 'race' && Math.abs(kart.speed) > 60 && Math.floor(kart.wheel * 12) % 2 ? 0.6 : 0;
+  const things = [];
+  // 결승선 문
+  things.push({ depth: depthOf(START.x, FINISH_Y), draw: () => gate(START.x, FINISH_Y - 12, 1, 0, '#ffffff', '#111111', 1) });
+  // 다음 체크포인트 문
+  if (state === 'race' && nextCheck < CHECKPOINTS.length) {
+    const i = CHECKPOINTS_IDX[nextCheck];
+    const a = TRACK[(i - 1 + TRACK.length) % TRACK.length], b = TRACK[(i + 1) % TRACK.length];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const nx = -(b[1] - a[1]) / len, ny = (b[0] - a[0]) / len;
+    const c = CHECKPOINTS[nextCheck];
+    things.push({ depth: depthOf(c.x, c.y), draw: () => gate(c.x, c.y, nx, ny, '#ffd83c', '#ff8a1a', 0.65 + 0.35 * Math.sin(stateTime * 6)) });
+  }
+  things.push({ depth: CAM_DIST, draw: () => { drawKart3D(bump); drawBoostFlame(); drawDriver(bump); } });
+  things.filter(t => t.depth > 0).sort((a, b) => b.depth - a.depth).forEach(t => t.draw());
+  drawParticles();
+}
+
+function drawMinimap() {
+  const s = 60 / MAP_W, ox = W - MAP_W * s - 6, oy = H - MAP_H * s - 4;
+  g.fillStyle = 'rgba(0,0,0,0.4)';
+  g.fillRect(ox - 2, oy - 2, MAP_W * s + 4, MAP_H * s + 4);
+  g.save(); g.translate(ox, oy); g.scale(s, s);
+  trackPath(g); g.strokeStyle = '#999'; g.lineWidth = ROAD; g.stroke();
+  if (nextCheck < CHECKPOINTS.length) {
+    const c = CHECKPOINTS[nextCheck];
+    g.fillStyle = '#ffd83c'; g.beginPath(); g.arc(c.x, c.y, 2.5 / s, 0, Math.PI * 2); g.fill();
+  }
+  g.fillStyle = '#f44'; g.beginPath(); g.arc(kart.x, kart.y, 3 / s, 0, Math.PI * 2); g.fill();
+  g.restore();
+}
+
+// 부스트 게이지 (왼쪽 아래)
+function drawBoostGauge() {
+  const x = 20, y = canvas.height - 50, w = 220, h = 18;
+  text('부스트', x, y - 10, 16, '#ffb020');
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = boosts >= MAX_BOOSTS ? '#777' : '#ffb020';
+  ctx.fillRect(x + 2, y + 2, (w - 4) * (boosts >= MAX_BOOSTS ? 1 : gauge), h - 4);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h);
+  for (let i = 0; i < MAX_BOOSTS; i++) {          // 모아 둔 부스트 개수
+    ctx.fillStyle = i < boosts ? '#ff7a1a' : 'rgba(255,255,255,0.15)';
+    ctx.beginPath(); ctx.arc(x + w + 22 + i * 30, y + h / 2, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.stroke();
+  }
+}
+
+function fmt(t) {
+  const m = Math.floor(t / 60), s = (t % 60).toFixed(2).padStart(5, '0');
+  return m + ':' + s;
+}
+
+// 글자는 원래 크기 캔버스에 그려야 선명함
+function text(str, x, y, size, color, align) {
+  ctx.font = 'bold ' + size + 'px sans-serif';
+  ctx.textAlign = align || 'left';
+  ctx.lineWidth = 4; ctx.strokeStyle = '#000'; ctx.strokeText(str, x, y);
+  ctx.fillStyle = color || '#fff'; ctx.fillText(str, x, y);
+}
+
+function drawCredit() {
+  ctx.font = '11px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#bbb';
+  const cut = CREDIT.indexOf(' Licensed');
+  ctx.fillText('음악: ' + CREDIT.slice(0, cut), canvas.width / 2, canvas.height - 26);
+  ctx.fillText(CREDIT.slice(cut + 1), canvas.width / 2, canvas.height - 11);
+}
+
+function draw(dt) {
+  updateCamera(dt);
+  g.imageSmoothingEnabled = false;   // 픽셀 아트가 흐려지지 않게 (최근접 필터)
+  drawSky();
+  drawGround();
+  paintSkids();
+  drawWorld();
+  drawMinimap();
+
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(lo, 0, 0, canvas.width, canvas.height);
+
+  // 글자
+  const left = TIME_LIMIT - raceTime;
+  if (state === 'race' || state === 'countdown') {
+    text('남은 시간 ' + fmt(left), 20, 40, 28, left < 10 ? '#ff6060' : '#fff');
+    text('바퀴 ' + lap + ' / ' + LAPS + '   체크포인트 ' + nextCheck + ' / ' + CHECKPOINTS.length + (nextCheck === CHECKPOINTS.length ? '  → 결승선으로!' : ''), 20, 72, 18);
+    if (lapFlash > 0) text(lap === LAPS ? '마지막 바퀴!' : lap + '바퀴째!', canvas.width / 2, 210, 48, '#7dff7d', 'center');
+    text('속도 ' + Math.round(Math.abs(kart.speed)), canvas.width - 20, 40, 24, '#fff', 'right');
+    if (!onRoad(kart.x, kart.y) && state === 'race') text('도로 밖! 느려져요', canvas.width / 2, 120, 22, '#ffd83c', 'center');
+    if (kart.drifting && state === 'race') text('드리프트!', canvas.width / 2, canvas.height - 60, 26, '#7fd8ff', 'center');
+    drawBoostGauge();
+    if (gotBoostFlash > 0) text('부스트 획득! Space 로 사용', canvas.width / 2, 170, 26, '#ffb020', 'center');
+    if (boostLeft > 0 && state === 'race') text('부스트!', canvas.width / 2, canvas.height - 95, 34, '#ff7a1a', 'center');
+  }
+  if (state === 'countdown') {
+    const n = 3 - Math.floor(stateTime);
+    text(String(n), canvas.width / 2, canvas.height / 2 - 40, 90, '#ffd83c', 'center');
+  }
+  if (state === 'race' && stateTime < 0.8) text('출발!', canvas.width / 2, canvas.height / 2 - 40, 80, '#7dff7d', 'center');
+
+  if (state === 'title') {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    text('우주 카트 레이스 3D', canvas.width / 2, 170, 56, '#ffd83c', 'center');
+    text(fmt(TIME_LIMIT).slice(0, -3) + ' 안에 트랙을 ' + LAPS + '바퀴 완주하세요', canvas.width / 2, 230, 24, '#fff', 'center');
+    text('노란 문(체크포인트)을 순서대로 지나야 해요', canvas.width / 2, 265, 18, '#ccc', 'center');
+    text('Space 로 출발', canvas.width / 2, 340, 30, '#7dff7d', 'center');
+    if (best) text('최고 기록 ' + fmt(best), canvas.width / 2, 385, 20, '#fff', 'center');
+    drawCredit();
+  }
+  if (state === 'clear' || state === 'timeover') {
+    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    if (state === 'clear') {
+      text('완주!', canvas.width / 2, 180, 70, '#7dff7d', 'center');
+      text('기록 ' + fmt(raceTime) + '   최고 ' + fmt(best), canvas.width / 2, 240, 28, '#fff', 'center');
+    } else {
+      text('시간 초과!', canvas.width / 2, 180, 70, '#ff6060', 'center');
+      text(lap + '바퀴째 체크포인트 ' + nextCheck + ' / ' + CHECKPOINTS.length + ' 까지 갔어요', canvas.width / 2, 240, 26, '#fff', 'center');
+    }
+    text('Space 로 다시 하기', canvas.width / 2, 320, 28, '#ffd83c', 'center');
+    drawCredit();
+  }
 }
 
 // ===== 7. 시작 =====
@@ -258,7 +704,11 @@ function loop(t) {
 }
 
 loadAll()
-  .then(() => { resetBerries(); respawn(); requestAnimationFrame(loop); })
+  .then(() => {
+    buildGroundTexture();
+    Object.assign(kart, { x: START.x, y: START.y, angle: START.angle, moveAngle: START.angle });
+    requestAnimationFrame(loop);
+  })
   .catch(msg => { ctx.fillStyle = '#fff'; ctx.font = '20px sans-serif'; ctx.fillText(msg, 20, 40); });
 </script>
 </body>
