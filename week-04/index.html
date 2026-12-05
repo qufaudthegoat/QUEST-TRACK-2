@@ -3228,8 +3228,8 @@ function draw(dt) {
 }
 
 // ===== 6-2. 메뉴 화면 (시작 화면 · 맵 고르기 · 랭킹 · 카트 창고 · 설정 · 완주) =====
-const MENUS = ['menu', 'maps', 'ranking', 'karts', 'settings', 'controls', 'accounts', 'delacc', 'tutorial', 'license', 'licclear', 'clear'];    // 버튼이 있는 화면
-const SHOWCASE = ['menu', 'maps', 'ranking', 'karts', 'settings', 'controls', 'accounts', 'delacc', 'tutorial', 'license', 'name']; // 카메라가 카트 둘레를 도는 화면
+const MENUS = ['menu', 'maps', 'ranking', 'karts', 'settings', 'controls', 'accounts', 'delacc', 'delconfirm', 'tutorial', 'license', 'licclear', 'clear'];    // 버튼이 있는 화면
+const SHOWCASE = ['menu', 'maps', 'ranking', 'karts', 'settings', 'controls', 'accounts', 'delacc', 'delconfirm', 'tutorial', 'license', 'name']; // 카메라가 카트 둘레를 도는 화면
 const PALETTE = ['#ff4d4d', '#ffb21a', '#2fbf55', '#3d84ff', '#b06bff'];
 let clock = 0, menuSpin = 0;           // 애니메이션 시계, 카메라 회전
 let focus = 0;                         // 지금 고른 버튼 번호 (키보드/마우스)
@@ -3472,8 +3472,6 @@ function drawLicenseClear() {                            // 면허 취득 화면
 function deleteAccount(id) {
   const acc = accounts.find(a => a.id === id);
   if (!acc) return;
-  for (const k in keys) keys[k] = false;
-  if (!confirm("'" + acc.name + "' 계정을 지울까요?\n이 계정의 랭킹 기록과 해금한 카트·맵이 모두 지워져요.\n(다른 계정은 그대로예요)")) return;
   try {
     for (const k of RANK_KEYS) {
       const L = loadRanking(k), left = L.filter(r => r.id !== id);
@@ -3488,7 +3486,10 @@ function deleteAccount(id) {
   saveAccounts();
   say("'" + acc.name + "' 계정을 지웠어요");
   if (!accounts.length) { tutStep = 0; go('tutorial'); }               // 계정이 하나도 없으면 튜토리얼부터
+  else go('delacc');
 }
+// 지우기 전에 한 번 더 묻기: 브라우저 확인 창(confirm)은 다른 사이트 안에 넣으면 막힐 수 있어서 게임 화면 안에서 물어봄
+let delPending = null;
 // 화면마다 있는 버튼 목록 (그리기와 클릭이 같은 목록을 씀)
 function getButtons() {
   const B = [];
@@ -3529,8 +3530,12 @@ function getButtons() {
   }
   if (state === 'delacc') {                                       // 기록 지우기: 지울 계정 고르기
     accounts.forEach((a, i) => B.push({ x: 150 + (i % 2) * 340, y: 140 + Math.floor(i / 2) * 64, w: 320, h: 52,
-      label: '🗑 ' + a.name + (a.id === accountId ? ' (지금 계정)' : ''), color: '#c0392b', act: () => deleteAccount(a.id) }));
+      label: '🗑 ' + a.name + (a.id === accountId ? ' (지금 계정)' : ''), color: '#c0392b', act: () => { delPending = a.id; go('delconfirm'); } }));
     B.push({ x: 50, y: 470, w: 160, h: 46, label: '◀ 뒤로', color: '#6b6f86', act: () => go('settings') });
+  }
+  if (state === 'delconfirm') {                                   // 정말 지울지 묻기
+    B.push({ x: 250, y: 360, w: 210, h: 52, label: '취소', color: '#6b6f86', act: () => go('delacc') });
+    B.push({ x: 500, y: 360, w: 210, h: 52, label: '🗑 지우기', color: '#e0403a', act: () => deleteAccount(delPending) });
   }
   if (state === 'tutorial') {                                     // 처음 온 사람: 계정 만들기 튜토리얼
     const next = { x: 560, y: 410, w: 220, h: 50, label: '다음 ▶', color: '#2fbf55', act: () => { tutStep++; focus = 0; } };
@@ -3600,7 +3605,7 @@ function menuKey(e) {
   const B = getButtons(), code = e.code;
   focus = Math.min(focus, B.length - 1);
   const b = B[focus];
-  if (code === 'Escape') { if (state === 'tutorial') return; if (state === 'clear') goMenu(); else if (state === 'controls' || state === 'accounts' || state === 'delacc') go('settings'); else if (state === 'license') go('maps'); else if (state === 'licclear') { goMenu(); go('license'); } else if (state !== 'menu') go('menu'); return; }
+  if (code === 'Escape') { if (state === 'tutorial') return; if (state === 'delconfirm') { go('delacc'); return; } if (state === 'clear') goMenu(); else if (state === 'controls' || state === 'accounts' || state === 'delacc') go('settings'); else if (state === 'license') go('maps'); else if (state === 'licclear') { goMenu(); go('license'); } else if (state !== 'menu') go('menu'); return; }
   if (state === 'clear' && code === 'KeyN') { askName(); return; }
   if (state === 'karts' && (code === 'ArrowLeft' || code === 'ArrowRight')) {        // 카트 창고: ← → 로 카트 넘기기
     garageView = (garageView + (code === 'ArrowRight' ? 1 : -1) + KARTS.length) % KARTS.length; return;
@@ -4009,6 +4014,14 @@ function drawMenus() {
     if (state === 'delacc') {
       header('기록 지우기', '지울 계정을 골라 주세요 · 고른 계정의 기록만 지워져요');
       if (!accounts.length) text('지울 계정이 없어요', canvas.width / 2, 240, 22, '#ccc', 'center');
+    }
+    if (state === 'delconfirm') {
+      const acc = accounts.find(a => a.id === delPending);
+      header('기록 지우기', '한 번 더 확인해요');
+      ctx.fillStyle = 'rgba(10,6,24,0.8)'; roundRectPath(180, 140, 600, 190, 18); ctx.fill();
+      text("'" + (acc ? acc.name : '') + "' 계정을 지울까요?", canvas.width / 2, 200, 32, '#ffd83c', 'center');
+      text('이 계정의 랭킹 기록, 해금한 카트·맵, 면허가 모두 지워져요', canvas.width / 2, 250, 19, '#fff', 'center');
+      text('다른 계정은 그대로예요', canvas.width / 2, 286, 18, '#ccc', 'center');
     }
     if (state === 'tutorial') drawTutorial();
     if (state === 'license') header('LICENSE', '면허를 따면서 운전을 배워요 · 하나를 따면 다음 면허가 열려요');
